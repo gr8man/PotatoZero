@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" width="760" height="252" role="img" aria-label="Elo history against anchor engines">
+<style>
+  svg { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; }
+  .tlo { fill: #ffffff; }
+  .tytul { font-size: 14px; font-weight: 600; fill: #191919; }
+  .os { font-size: 11px; fill: #666666; }
+  .wartosc { font-size: 12px; font-weight: 600; fill: #191919; }
+  .siatka { stroke: #e5e5e5; stroke-width: 1; }
+  .linia { fill: none; stroke: #257de0; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .kropka { fill: #257de0; stroke: #ffffff; stroke-width: 2; }
+  .cel { fill: transparent; }
+  .pkt:hover .kropka { r: 6; }
+  @media (prefers-color-scheme: dark) {
+    .tlo { fill: #191919; }
+    .tytul, .wartosc { fill: #efefef; }
+    .os { fill: #9c9c9c; }
+    .siatka { stroke: #383838; }
+    .linia { stroke: #338ced; }
+    .kropka { fill: #338ced; stroke: #191919; }
+  }
+</style>
+<rect class="tlo" width="760" height="252" rx="6"/>
+<text class="tytul" x="64" y="16">Elo on the CCRL Blitz scale</text>
+<line class="siatka" x1="64" x2="688" y1="202.0" y2="202.0"/>
+<text class="os" x="56" y="206.0" text-anchor="end">3400</text>
+<line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
+<text class="os" x="56" y="38.0" text-anchor="end">3425</text>
+<g class="pkt"><circle class="cel" cx="89.1" cy="141.5" r="10"/><circle class="kropka" cx="89.1" cy="141.5" r="4"/><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
+<text class="wartosc" x="99.1" y="145.5">3409</text>
+<line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
+<text class="os" x="64.0" y="224" text-anchor="start">2026-12-17</text>
+<line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
+<text class="os" x="688.0" y="224" text-anchor="end">2026-12-18</text>
+<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit 1d4cf74 (pz003)</text>
+</svg>
