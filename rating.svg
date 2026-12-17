@@ -23,13 +23,17 @@
 <text class="tytul" x="64" y="16">Elo on the CCRL Blitz scale</text>
 <line class="siatka" x1="64" x2="688" y1="202.0" y2="202.0"/>
 <text class="os" x="56" y="206.0" text-anchor="end">3400</text>
+<line class="siatka" x1="64" x2="688" y1="118.0" y2="118.0"/>
+<text class="os" x="56" y="122.0" text-anchor="end">3425</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
-<text class="os" x="56" y="38.0" text-anchor="end">3425</text>
-<g class="pkt"><circle class="cel" cx="89.1" cy="141.5" r="10"/><circle class="kropka" cx="89.1" cy="141.5" r="4"/><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
-<text class="wartosc" x="99.1" y="145.5">3409</text>
+<text class="os" x="56" y="38.0" text-anchor="end">3450</text>
+<polyline class="linia" points="89.1,171.8 566.7,67.6"/>
+<g class="pkt"><circle class="cel" cx="89.1" cy="171.8" r="10"/><circle class="kropka" cx="89.1" cy="171.8" r="4"/><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
+<g class="pkt"><circle class="cel" cx="566.7" cy="67.6" r="10"/><circle class="kropka" cx="566.7" cy="67.6" r="4"/><title>5b8170b (2026-12-17, pz004) | Carp 3.0.1 (3526): 3408 ±36, +13 -62 =75; Frozenight 6.0.0 (3362): 3440 ±35, +48 -15 =87; Stash 37.0 (3419): 3445 ±38, +35 -24 =91 | median: 3440</title></g>
+<text class="wartosc" x="576.7" y="71.6">3440</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <text class="os" x="64.0" y="224" text-anchor="start">2026-12-17</text>
 <line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
 <text class="os" x="688.0" y="224" text-anchor="end">2026-12-18</text>
-<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit 1d4cf74 (pz003)</text>
+<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit 5b8170b (pz004)</text>
 </svg>

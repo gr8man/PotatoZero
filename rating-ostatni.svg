@@ -15,7 +15,7 @@
   }
 </style>
 <rect class="tlo" width="760" height="192" rx="6"/>
-<text class="tytul" x="24" y="28">Latest rating: commit 1d4cf74 (pz003, 2026-12-17, 60+0.6)</text>
+<text class="tytul" x="24" y="28">Latest rating: commit 5b8170b (pz004, 2026-12-17, 60+0.6)</text>
 <line class="siatka" x1="24" x2="736" y1="66" y2="66"/>
 <text class="os" x="24" y="58" text-anchor="start">Anchor (CCRL)</text>
 <text class="os" x="330" y="58" text-anchor="end">Wins</text>
@@ -24,28 +24,28 @@
 <text class="os" x="580" y="58" text-anchor="end">Score</text>
 <text class="os" x="736" y="58" text-anchor="end">Estimate</text>
 <text class="komorka" x="24" y="88" text-anchor="start">Frozenight 6.0.0 (3362)</text>
-<text class="komorka" x="330" y="88" text-anchor="end">39</text>
-<text class="komorka" x="410" y="88" text-anchor="end">92</text>
-<text class="komorka" x="490" y="88" text-anchor="end">19</text>
-<text class="komorka" x="580" y="88" text-anchor="end">56.7%</text>
-<text class="komorka" x="736" y="88" text-anchor="end">3409 ±30</text>
+<text class="komorka" x="330" y="88" text-anchor="end">48</text>
+<text class="komorka" x="410" y="88" text-anchor="end">87</text>
+<text class="komorka" x="490" y="88" text-anchor="end">15</text>
+<text class="komorka" x="580" y="88" text-anchor="end">61.0%</text>
+<text class="komorka" x="736" y="88" text-anchor="end">3440 ±35</text>
 <text class="komorka" x="24" y="116" text-anchor="start">Stash 37.0 (3419)</text>
-<text class="komorka" x="330" y="116" text-anchor="end">30</text>
-<text class="komorka" x="410" y="116" text-anchor="end">86</text>
-<text class="komorka" x="490" y="116" text-anchor="end">34</text>
-<text class="komorka" x="580" y="116" text-anchor="end">48.7%</text>
-<text class="komorka" x="736" y="116" text-anchor="end">3410 ±36</text>
+<text class="komorka" x="330" y="116" text-anchor="end">35</text>
+<text class="komorka" x="410" y="116" text-anchor="end">91</text>
+<text class="komorka" x="490" y="116" text-anchor="end">24</text>
+<text class="komorka" x="580" y="116" text-anchor="end">53.7%</text>
+<text class="komorka" x="736" y="116" text-anchor="end">3445 ±38</text>
 <text class="komorka" x="24" y="144" text-anchor="start">Carp 3.0.1 (3526)</text>
-<text class="komorka" x="330" y="144" text-anchor="end">3</text>
-<text class="komorka" x="410" y="144" text-anchor="end">81</text>
-<text class="komorka" x="490" y="144" text-anchor="end">66</text>
-<text class="komorka" x="580" y="144" text-anchor="end">29.0%</text>
-<text class="komorka" x="736" y="144" text-anchor="end">3370 ±35</text>
+<text class="komorka" x="330" y="144" text-anchor="end">13</text>
+<text class="komorka" x="410" y="144" text-anchor="end">75</text>
+<text class="komorka" x="490" y="144" text-anchor="end">62</text>
+<text class="komorka" x="580" y="144" text-anchor="end">33.7%</text>
+<text class="komorka" x="736" y="144" text-anchor="end">3408 ±36</text>
 <line class="siatka" x1="24" x2="736" y1="153" y2="153"/>
 <text class="wartosc" x="24" y="172" text-anchor="start">All anchors</text>
-<text class="wartosc" x="330" y="172" text-anchor="end">72</text>
-<text class="wartosc" x="410" y="172" text-anchor="end">259</text>
-<text class="wartosc" x="490" y="172" text-anchor="end">119</text>
-<text class="wartosc" x="580" y="172" text-anchor="end">44.8%</text>
-<text class="wartosc" x="736" y="172" text-anchor="end">3409 (median)</text>
+<text class="wartosc" x="330" y="172" text-anchor="end">96</text>
+<text class="wartosc" x="410" y="172" text-anchor="end">253</text>
+<text class="wartosc" x="490" y="172" text-anchor="end">101</text>
+<text class="wartosc" x="580" y="172" text-anchor="end">49.4%</text>
+<text class="wartosc" x="736" y="172" text-anchor="end">3440 (median)</text>
 </svg>
