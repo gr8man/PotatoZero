@@ -262,7 +262,7 @@ impl Searcher {
         self.tt.prefetch(pos.key());
     }
 
-    /// Kontekst continuation history dla węzła na `ply`.
+    /// Kontekst continuation history dla węzła na `ply` (1, 2 i 4 ply wstecz).
     #[inline]
     fn cont_ctx(&self, ply: usize) -> ContCtx {
         let k = |d: usize| {
@@ -272,7 +272,9 @@ impl Searcher {
                 ContCtx::NONE_KEY
             }
         };
-        ContCtx { keys: [k(1), k(2)] }
+        ContCtx {
+            keys: [k(1), k(2), k(4)],
+        }
     }
 
     /// Ocena statyczna po korekcie z historii korekty (bez wyników matowych).
@@ -513,6 +515,8 @@ impl Searcher {
         let key = pos.key();
         let tt_entry = self.tt.probe(key);
         let tt_move = tt_entry.map_or(Move::NONE, |e| e.mv);
+        let tt_pv = pv_node || tt_entry.is_some_and(|e| e.pv);
+        let tt_capture = tt_move.is_some() && !crate::movepick::is_quiet(pos, tt_move);
         if let Some(e) = tt_entry
             && !pv_node
             && excluded == Move::NONE
@@ -575,7 +579,7 @@ impl Searcher {
             && self.features.rfp
             && depth <= 8
             && beta.abs() < TB_WIN_IN_MAX_PLY
-            && static_eval - 80 * (depth - improving as i32) >= beta
+            && static_eval - 80 * (depth - improving as i32) - 40 * tt_pv as i32 >= beta
         {
             return static_eval;
         }
@@ -660,7 +664,7 @@ impl Searcher {
                         raw_eval,
                         depth - 3,
                         Bound::Lower,
-                        false,
+                        tt_pv,
                     );
                     return v;
                 }
@@ -743,7 +747,7 @@ impl Searcher {
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && quiet
                 && depth <= 8
-                && static_eval + 100 + 100 * depth <= alpha
+                && static_eval + 100 + 100 * depth + 50 * tt_pv as i32 <= alpha
                 && !gives_check
             {
                 skip_quiets = true;
@@ -830,7 +834,8 @@ impl Searcher {
                     let mut r = self.lmr[depth.min(63) as usize][(legal as usize).min(63)];
                     r += !improving as i32;
                     r += cut_node as i32;
-                    r -= pv_node as i32;
+                    r += tt_capture as i32;
+                    r -= tt_pv as i32;
                     r -= pos.in_check() as i32;
                     if quiet {
                         r -= hist / 16384;
@@ -937,7 +942,7 @@ impl Searcher {
             eval_store,
             depth,
             bound,
-            pv_node,
+            tt_pv,
         );
         best_score
     }

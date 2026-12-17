@@ -21,13 +21,13 @@ pub type ContTable = [[i16; 64]; 12];
 /// `figura·64 + pole docelowe` albo [`ContCtx::NONE_KEY`] (brak ruchu, ruch zerowy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContCtx {
-    pub keys: [u16; 2],
+    pub keys: [u16; 3],
 }
 
 impl ContCtx {
     pub const NONE_KEY: u16 = u16::MAX;
     pub const NONE: ContCtx = ContCtx {
-        keys: [Self::NONE_KEY; 2],
+        keys: [Self::NONE_KEY; 3],
     };
 }
 

@@ -5,11 +5,14 @@ name: Rating
 # gives an estimate (anchor rating + Elo difference); the result is their median. History
 # (rating.csv), chart (rating.svg), a table of the latest run (rating-ostatni.svg) and a
 # chart of wins/draws/losses against each anchor per run (rating-mecze.svg) live on the
-# `statystyki` branch next to the puzzle test; the README shows all three. Runs weekly
-# (Monday night, after the puzzle test) and skips a commit that already has a rating.
+# `statystyki` branch next to the puzzle test; the README shows all three. Runs when a release
+# is published (a new net) and weekly (Monday night, after the puzzle test); skips a commit
+# that already has a rating.
 # Manual run: Actions -> Rating -> Run workflow.
 
 on:
+  release:
+    types: [published]
   schedule:
     - cron: "30 23 * * 0" # weekly: Sunday 23:30 UTC = Monday 00:30 in Poland in winter
   workflow_dispatch:
