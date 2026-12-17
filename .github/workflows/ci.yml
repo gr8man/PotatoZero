@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: scripts/check.sh
+
+  build:
+    # Release builds and the ARM runner only in the public repo (free there).
+    if: github.repository == 'gr8man/PotatoZero'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cpu: [x86-64-v2, x86-64-v3, x86-64-v4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make EXE=chess_v3-${{ matrix.cpu }} ARCH=${{ matrix.cpu }}
+      - run: ./chess_v3-${{ matrix.cpu }} bench
+        if: matrix.cpu != 'x86-64-v4'
+
+  aarch64:
+    if: github.repository == 'gr8man/PotatoZero'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --workspace --quiet
+      - run: make EXE=chess_v3-aarch64 ARCH=native && ./chess_v3-aarch64 bench

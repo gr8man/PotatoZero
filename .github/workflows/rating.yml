@@ -1,0 +1,174 @@
+name: Rating
+
+# Elo on the CCRL Blitz scale: the latest commit on main plays three anchor engines with known
+# CCRL Blitz ratings (list of 2026-12-12), each match in its own job, in parallel. Each match
+# gives an estimate (anchor rating + Elo difference); the result is their median. History
+# (rating.csv), chart (rating.svg), a table of the latest run (rating-ostatni.svg) and a
+# chart of wins/draws/losses against each anchor per run (rating-mecze.svg) live on the
+# `statystyki` branch next to the puzzle test; the README shows all three. Runs weekly
+# (Monday night, after the puzzle test) and skips a commit that already has a rating.
+# Manual run: Actions -> Rating -> Run workflow.
+
+on:
+  schedule:
+    - cron: "30 23 * * 0" # weekly: Sunday 23:30 UTC = Monday 00:30 in Poland in winter
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Rate again even if the commit already has a rating"
+        type: boolean
+        default: false
+
+concurrency:
+  group: rating
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  TC: "60+0.6"
+  PAIRS: 75
+  # Same fastchess commit as tools/fastchess locally.
+  FASTCHESS_COMMIT: 319f46b
+
+jobs:
+  check:
+    # Statistics run only in the public repo (free Actions minutes).
+    if: github.repository == 'gr8man/PotatoZero'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - id: check
+        run: |
+          short=$(git rev-parse --short=7 HEAD)
+          if [ "${{ inputs.force }}" != true ] &&
+            git ls-remote --exit-code --heads origin statystyki > /dev/null; then
+            git fetch -q origin statystyki
+            if git show origin/statystyki:rating.csv 2> /dev/null | cut -d, -f2 | grep -qx "$short"; then
+              echo "commit $short already has a rating: skipping" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "skip=1" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+  match:
+    needs: check
+    if: needs.check.outputs.skip != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        anchor:
+          - name: Frozenight 6.0.0
+            id: frozenight
+            ccrl: 3362
+            repo: https://github.com/MinusKelvin/frozenight
+            tag: v6.0.0
+            build: make EXE=Frozenight
+            bin: Frozenight
+          - name: Stash 37.0
+            id: stash
+            ccrl: 3419
+            repo: https://github.com/mhouppin/stash-bot
+            tag: v37.0
+            build: make -C src
+            bin: src/stash
+          - name: Carp 3.0.1
+            id: carp
+            ccrl: 3526
+            repo: https://github.com/dede1751/carp
+            tag: v3.0.1
+            build: make rule
+            bin: Carp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: chess_v3 with the net from siec.txt
+        run: echo "BIN=$(scripts/zbuduj_silnik.sh)" >> "$GITHUB_ENV"
+
+      - name: Anchor ${{ matrix.anchor.name }}
+        run: |
+          git clone -q --depth 1 --branch "${{ matrix.anchor.tag }}" "${{ matrix.anchor.repo }}" anchor
+          (cd anchor && ${{ matrix.anchor.build }})
+          echo "ANCHOR=$PWD/anchor/${{ matrix.anchor.bin }}" >> "$GITHUB_ENV"
+
+      - name: fastchess
+        run: |
+          git clone -q https://github.com/Disservin/fastchess tools/fastchess
+          git -C tools/fastchess checkout -q "$FASTCHESS_COMMIT"
+          make -C tools/fastchess -j"$(nproc)" > /dev/null
+
+      - name: Match
+        run: |
+          # One game per core minus one; both engines on one thread, no pondering.
+          OUT=match LIMIT_PARTII=$(( $(nproc) - 1 )) scripts/mecz.sh "rating-${{ matrix.anchor.id }}" \
+            -engine cmd="$BIN" name=chess_v3 \
+            -engine cmd="$ANCHOR" "name=${{ matrix.anchor.name }}" \
+            -each tc="$TC" option.Hash=64 option.Threads=1 \
+            -openings file=books/8moves_v3.pgn format=pgn order=random \
+            -rounds "$PAIRS" -games 2 -repeat -concurrency "$(( $(nproc) - 1 ))" \
+            | grep -vE '^(Started|Finished) game'
+          python3 scripts/rating.py result match/wynik.txt "${{ matrix.anchor.name }}" \
+            "${{ matrix.anchor.ccrl }}" "$TC" > "${{ matrix.anchor.id }}.json"
+          cat "${{ matrix.anchor.id }}.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rating-${{ matrix.anchor.id }}
+          path: |
+            ${{ matrix.anchor.id }}.json
+            match/partie.pgn
+            match/wynik.txt
+
+  summary:
+    needs: [check, match]
+    if: github.repository == 'gr8man/PotatoZero' && needs.check.outputs.skip != '1' && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rating-*
+          path: results
+      - name: Median, history and chart on the statystyki branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          results=$(find results -name '*.json' | sort)
+          [ -n "$results" ] || { echo "no match results"; exit 1; }
+          net=$(grep -vE '^\s*(#|$)' siec.txt | head -n1 | cut -d' ' -f1)
+          short=$(git rev-parse --short=7 HEAD)
+          for attempt in 1 2 3 4 5; do
+            rm -rf stat
+            git worktree prune
+            if git ls-remote --exit-code --heads origin statystyki > /dev/null; then
+              git fetch -q origin statystyki
+              git worktree add -q -B statystyki stat origin/statystyki
+            else
+              git worktree add -q --orphan -b statystyki stat
+            fi
+            python3 scripts/rating.py add stat/rating.csv --commit "$(git rev-parse HEAD)" \
+              --net "$net" --date "$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')" \
+              $results | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 scripts/rating.py chart stat/rating.csv stat/rating.svg
+            python3 scripts/rating.py anchors stat/rating.csv stat/rating-mecze.svg
+            python3 scripts/rating.py table stat/rating.csv stat/rating-ostatni.svg
+            git -C stat add rating.csv rating.svg rating-mecze.svg rating-ostatni.svg
+            git -C stat diff --cached --quiet && { echo "no change"; exit 0; }
+            git -C stat commit -q -m "Rating: $short [skip ci]"
+            git -C stat push -q origin statystyki && exit 0
+            echo "push rejected (the puzzle job pushed first?), retrying"
+            sleep 10
+          done
+          exit 1

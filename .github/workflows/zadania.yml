@@ -1,0 +1,96 @@
+name: Zadania
+
+# Raz na dobę (o północy czasu polskiego) test 30 000 zadań Lichessa (books/zadania.csv) na
+# najnowszym commicie z main. Limit węzłów, nie czasu: wynik nie zależy od obciążenia ani
+# szybkości maszyny i jest powtarzalny, więc różnica między commitami to prawdziwa zmiana siły
+# taktycznej, a ten sam commit nie wymaga ponownego testu (wtedy przebieg kończy się od razu).
+# Historia (zadania.csv, jeden wiersz na commit) i wykres (zadania.svg) są na gałęzi
+# `statystyki`; README pokazuje wykres. Ręcznie: zakładka Actions -> Zadania -> Run workflow.
+
+on:
+  schedule:
+    - cron: "0 23 * * *" # 23:00 UTC = 00:00 w Polsce zimą (latem 01:00)
+  workflow_dispatch:
+
+concurrency:
+  group: zadania
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  WEZLY: 50000
+
+jobs:
+  zadania:
+    # Statistics run only in the public repo (free Actions minutes).
+    if: github.repository == 'gr8man/PotatoZero'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Gałąź statystyki i czy commit był już testowany
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin statystyki > /dev/null; then
+            git fetch -q origin statystyki
+            git worktree add -q -B statystyki stat origin/statystyki
+          else
+            git worktree add -q --orphan -b statystyki stat
+          fi
+          krotki=$(git rev-parse --short=7 HEAD)
+          if [ -f stat/zadania.csv ] && cut -d, -f2 stat/zadania.csv | grep -qx "$krotki"; then
+            echo "commit $krotki już ma wynik: pomijam test" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "POMIN=1" >> "$GITHUB_ENV"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.POMIN != '1'
+
+      - name: Silnik z siecią z siec.txt
+        if: env.POMIN != '1'
+        run: echo "BIN=$(scripts/zbuduj_silnik.sh)" >> "$GITHUB_ENV"
+
+      - name: Test zadań
+        if: env.POMIN != '1'
+        run: |
+          "$BIN" zadania --nodes "$WEZLY" --threads "$(nproc)" --json wynik.json --pokaz 10 \
+            | tee raport.txt
+          {
+            echo '### Test zadań'
+            echo '```'
+            cat raport.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Historia i wykres
+        if: env.POMIN != '1'
+        run: |
+          siec=$(grep -vE '^\s*(#|$)' siec.txt | head -n1 | cut -d' ' -f1)
+          krotki=$(git rev-parse --short=7 HEAD)
+          # Kilka prób: workflow Rating też pisze na gałąź statystyki.
+          for proba in 1 2 3 4 5; do
+            if [ "$proba" -gt 1 ]; then
+              rm -rf stat
+              git worktree prune
+              git fetch -q origin statystyki
+              git worktree add -q -B statystyki stat origin/statystyki
+            fi
+            python3 scripts/statystyki_zadan.py dopisz wynik.json stat/zadania.csv \
+              --commit "$(git rev-parse HEAD)" --siec "$siec" --opis "$(git log -1 --format=%s)" \
+              --data "$(git log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M')"
+            python3 scripts/statystyki_zadan.py wykres stat/zadania.csv stat/zadania.svg
+            git -C stat add zadania.csv zadania.svg
+            git -C stat diff --cached --quiet && { echo "bez zmian w historii"; exit 0; }
+            git -C stat commit -q -m "Zadania: $krotki [skip ci]"
+            git -C stat push -q origin statystyki && exit 0
+            echo "push odrzucony (Rating był pierwszy?), ponawiam"
+            sleep 10
+          done
+          exit 1

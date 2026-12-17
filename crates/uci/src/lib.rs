@@ -1,0 +1,746 @@
+//! Protokół UCI.
+//!
+//! `go` uruchamia przeszukiwanie w osobnym wątku; w tym czasie wątek główny dalej czyta
+//! komendy (`isready` odpowiada od razu, `stop`/`quit` przerywają i czekają na `bestmove`).
+//! Komendy zmieniające stan silnika (`ucinewgame`, kolejne `go`, `perft`, `bench`)
+//! najpierw zatrzymują bieżące wyszukiwanie, a `setoption` jest odrzucane, dopóki trwa.
+
+pub mod options;
+
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use chess::{Move, Position, perft_divide};
+use engine::score::uci_score;
+use engine::search::{Info, Searcher};
+use engine::time::Limits;
+use engine::tt::Tt;
+
+pub const ENGINE_NAME: &str = "chess_v3";
+pub const ENGINE_AUTHOR: &str = "gr8man";
+
+/// Wynik obsługi jednej linii.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Quit,
+}
+
+/// Wyodrębnia nazwę i wartość z `setoption name <nazwa ze spacjami> [value <wartość>]`.
+pub fn parse_setoption(args: &str) -> Option<(&str, Option<&str>)> {
+    let rest = args.trim_start().strip_prefix("name")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim();
+    let (name, value) = match find_word(rest, "value") {
+        Some(at) => (rest[..at].trim(), Some(rest[at + "value".len()..].trim())),
+        None => (rest, None),
+    };
+    (!name.is_empty()).then_some((name, value))
+}
+
+/// Pozycja słowa `word` jako osobnego tokenu w `s`.
+fn find_word(s: &str, word: &str) -> Option<usize> {
+    let mut start = 0;
+    while let Some(off) = s[start..].find(word) {
+        let at = start + off;
+        let before = at == 0 || s[..at].ends_with(char::is_whitespace);
+        let after_idx = at + word.len();
+        let after = after_idx == s.len() || s[after_idx..].starts_with(char::is_whitespace);
+        if before && after {
+            return Some(at);
+        }
+        start = at + word.len();
+    }
+    None
+}
+
+/// Wczytuje argumenty komendy `position`: `startpos|fen <FEN> [moves <ruchy>...]`.
+/// Przy błędzie zwraca opis, a pozycja sesji pozostaje bez zmian.
+pub fn parse_position(args: &str, chess960: bool) -> Result<Position, String> {
+    let args = args.trim();
+    let (setup, moves) = match find_word(args, "moves") {
+        Some(at) => (args[..at].trim(), Some(&args[at + "moves".len()..])),
+        None => (args, None),
+    };
+    let mut pos = if setup == "startpos" {
+        Position::startpos()
+    } else if let Some(fen) = setup
+        .strip_prefix("fen")
+        .filter(|r| r.starts_with(char::is_whitespace))
+    {
+        Position::from_fen(fen.trim()).map_err(|e| format!("FEN: {e}"))?
+    } else {
+        return Err("oczekiwano `startpos` albo `fen <FEN>`".into());
+    };
+    pos.chess960 |= chess960;
+    for token in moves.unwrap_or("").split_whitespace() {
+        let m = pos
+            .parse_uci_move(token)
+            .ok_or_else(|| format!("nielegalny ruch `{token}` w {}", pos.to_fen()))?;
+        pos.do_move(m);
+    }
+    Ok(pos)
+}
+
+/// Wspólne wyjście (stdout albo bufor w testach), używane przez oba wątki.
+pub type Output = Arc<Mutex<dyn Write + Send>>;
+
+/// Wypisuje linię i opróżnia bufor. Błąd zapisu (zamknięty potok) jest ignorowany:
+/// GUI, które zniknęło, nie powinno wywracać silnika.
+fn emit(out: &Output, line: std::fmt::Arguments<'_>) {
+    let mut w = out.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = writeln!(w, "{line}");
+    let _ = w.flush();
+}
+
+/// Linia `info` po ukończonej iteracji.
+pub fn info_line(info: &Info, pos: &Position) -> String {
+    let ms = info.elapsed.as_millis();
+    let nps = (u128::from(info.nodes) * 1000).checked_div(ms).unwrap_or(0);
+    let mut s = format!(
+        "info depth {} seldepth {} multipv 1 score {} nodes {} nps {} hashfull {} tbhits 0 time {}",
+        info.depth,
+        info.seldepth,
+        uci_score(info.score),
+        info.nodes,
+        nps,
+        info.hashfull,
+        ms
+    );
+    if !info.pv.is_empty() {
+        let mut p = pos.clone();
+        let mut pv = String::new();
+        for &m in &info.pv {
+            if !chess::generate_legal(&p).contains(m) {
+                break;
+            }
+            pv.push(' ');
+            pv.push_str(&p.move_to_uci(m));
+            p.do_move(m);
+        }
+        if !pv.is_empty() {
+            s.push_str(" pv");
+            s.push_str(&pv);
+        }
+    }
+    s
+}
+
+/// Stan sesji UCI.
+pub struct Session {
+    pub options: options::Options,
+    pub pos: Position,
+    out: Output,
+    tt: Arc<Tt>,
+    stop: Arc<AtomicBool>,
+    searcher: Option<Searcher>,
+    thread: Option<JoinHandle<Searcher>>,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("searching", &self.thread.is_some())
+            .finish()
+    }
+}
+
+impl Session {
+    pub fn new(out: Output) -> Session {
+        let options = options::Options::default();
+        let tt = Arc::new(Tt::new(options.spin("Hash") as usize));
+        let stop = Arc::new(AtomicBool::new(false));
+        let searcher = Searcher::new(Arc::clone(&tt), Arc::clone(&stop));
+        Session {
+            options,
+            pos: Position::startpos(),
+            out,
+            tt,
+            stop,
+            searcher: Some(searcher),
+            thread: None,
+        }
+    }
+
+    fn say(&self, line: std::fmt::Arguments<'_>) {
+        emit(&self.out, line);
+    }
+
+    /// Czeka na koniec wyszukiwania (bez przerywania go).
+    pub fn wait(&mut self) {
+        if let Some(h) = self.thread.take() {
+            match h.join() {
+                Ok(s) => self.searcher = Some(s),
+                Err(_) => {
+                    // Panika w wątku wyszukiwania: nowy stan, żeby sesja działała dalej.
+                    self.say(format_args!("info string błąd: wątek wyszukiwania upadł"));
+                    self.searcher =
+                        Some(Searcher::new(Arc::clone(&self.tt), Arc::clone(&self.stop)));
+                }
+            }
+        }
+    }
+
+    /// Przerywa wyszukiwanie i czeka na `bestmove`.
+    pub fn stop_and_wait(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.wait();
+    }
+
+    fn searcher(&mut self) -> &mut Searcher {
+        self.wait();
+        self.searcher.as_mut().expect("searcher obecny po wait()")
+    }
+
+    /// Obsługuje jedną linię wejścia. Błędy wejścia są zgłaszane jako `info string`,
+    /// nigdy przez panikę.
+    pub fn handle(&mut self, line: &str) -> Flow {
+        let line = line.trim();
+        let (cmd, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        match cmd {
+            "" => {}
+            "uci" => {
+                let mut text = format!(
+                    "id name {ENGINE_NAME} {}\nid author {ENGINE_AUTHOR}\n",
+                    env!("CARGO_PKG_VERSION")
+                );
+                for l in options::uci_lines() {
+                    text.push_str(&l);
+                    text.push('\n');
+                }
+                text.push_str("uciok");
+                self.say(format_args!("{text}"));
+            }
+            "isready" => self.say(format_args!("readyok")),
+            "setoption" => self.setoption(args),
+            "ucinewgame" => {
+                self.stop_and_wait();
+                self.searcher().new_game();
+                self.pos = Position::startpos();
+                self.pos.chess960 = self.options.check("UCI_Chess960");
+            }
+            "position" => match parse_position(args, self.options.check("UCI_Chess960")) {
+                Ok(pos) => self.pos = pos,
+                Err(e) => self.say(format_args!("info string błąd: {e}")),
+            },
+            "go" => {
+                let mut it = args.split_whitespace();
+                if it.next() == Some("perft") {
+                    self.stop_and_wait();
+                    self.perft(it.next());
+                } else {
+                    self.go(args);
+                }
+            }
+            "perft" => {
+                self.stop_and_wait();
+                self.perft(args.split_whitespace().next());
+            }
+            "d" => self.say(format_args!("{}", self.pos.to_string().trim_end())),
+            // Brak prawdziwego ponderowania: ponderhit kończy wyszukiwanie jak stop.
+            "stop" | "ponderhit" => self.stop_and_wait(),
+            "bench" => {
+                self.stop_and_wait();
+                let depth = args
+                    .split_whitespace()
+                    .next()
+                    .and_then(|d| d.parse().ok())
+                    .unwrap_or(engine::BENCH_DEPTH);
+                let r = engine::bench(depth);
+                self.say(format_args!("{} nodes {} nps", r.nodes, r.nps()));
+            }
+            "quit" => {
+                self.stop_and_wait();
+                return Flow::Quit;
+            }
+            other => self.say(format_args!("info string nieznana komenda: {other}")),
+        }
+        Flow::Continue
+    }
+
+    fn setoption(&mut self, args: &str) {
+        if self.thread.as_ref().is_some_and(|h| !h.is_finished()) {
+            return self.say(format_args!(
+                "info string błąd: nie można zmieniać opcji podczas wyszukiwania"
+            ));
+        }
+        self.wait();
+        let Some((name, value)) = parse_setoption(args) else {
+            return self.say(format_args!(
+                "info string błąd: składnia setoption name <nazwa> [value <wartość>]"
+            ));
+        };
+        let prev_hash = if name.eq_ignore_ascii_case("Hash") {
+            Some(self.options.spin("Hash"))
+        } else {
+            None
+        };
+        let prev_eval = if name.eq_ignore_ascii_case("EvalFile") {
+            Some(self.options.string("EvalFile").to_string())
+        } else {
+            None
+        };
+        let applied = match self.options.set(name, value) {
+            Ok(a) => a,
+            Err(e) => return self.say(format_args!("info string błąd: {e}")),
+        };
+        match applied.name {
+            "UCI_Chess960" => self.pos.chess960 = self.options.check("UCI_Chess960"),
+            "Hash" => {
+                let mb = self.options.spin("Hash") as usize;
+                match Tt::try_new(mb) {
+                    Some(tt) => {
+                        self.tt = Arc::new(tt);
+                        let tt = Arc::clone(&self.tt);
+                        self.searcher().tt = tt;
+                    }
+                    None => {
+                        if let Some(prev) = prev_hash {
+                            let _ = self.options.set("Hash", Some(&prev.to_string()));
+                        }
+                        self.say(format_args!(
+                            "info string błąd: brak pamięci na Hash {mb} MB, zostaje poprzedni rozmiar"
+                        ));
+                    }
+                }
+            }
+            "Clear Hash" => self.tt.clear(),
+            "EvalFile" => {
+                let path = self.options.string("EvalFile").to_string();
+                let net = if path.is_empty() || path == "<embedded>" {
+                    Ok(engine::search::default_network())
+                } else {
+                    nnue::Network::load(std::path::Path::new(&path)).map(|n| Some(Arc::new(n)))
+                };
+                match net {
+                    Ok(net) => {
+                        let msg = net
+                            .as_ref()
+                            .map_or("brak sieci, ocena zastępcza".to_string(), |n| {
+                                format!("{n:?}")
+                            });
+                        self.searcher().set_network(net);
+                        self.tt.clear();
+                        self.say(format_args!("info string EvalFile: {msg}"));
+                    }
+                    Err(e) => {
+                        if let Some(prev) = prev_eval {
+                            let _ = self.options.set("EvalFile", Some(&prev));
+                        }
+                        self.say(format_args!(
+                            "info string błąd: {e}; zostaje poprzednia sieć"
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn go(&mut self, args: &str) {
+        // Czas liczy się od odebrania `go` (także zatrzymanie poprzedniego wyszukiwania).
+        let start = std::time::Instant::now();
+        self.stop_and_wait();
+        let limits = Limits {
+            start: Some(start),
+            ..Limits::parse(args)
+        };
+        let mut searcher = self
+            .searcher
+            .take()
+            .expect("searcher obecny po stop_and_wait()");
+        searcher.move_overhead = self.options.spin("Move Overhead").max(0) as u64;
+        self.stop.store(false, Ordering::Relaxed);
+        let mut pos = self.pos.clone();
+        let out = Arc::clone(&self.out);
+        let stop = Arc::clone(&self.stop);
+        let spawned = std::thread::Builder::new()
+            .name("search".into())
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let root = pos.clone();
+                let r = searcher.search(&mut pos, &limits, &mut |info| {
+                    emit(&out, format_args!("{}", info_line(info, &root)));
+                });
+                // `go infinite` / `go ponder`: bestmove dopiero po stop (wymóg UCI).
+                if limits.infinite || limits.ponder {
+                    while !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
+                let best = root.move_to_uci(r.best);
+                let mut ponder = None;
+                if r.ponder != Move::NONE && chess::generate_legal(&root).contains(r.best) {
+                    let mut p = root.clone();
+                    p.do_move(r.best);
+                    if chess::generate_legal(&p).contains(r.ponder) {
+                        ponder = Some(p.move_to_uci(r.ponder));
+                    }
+                }
+                match ponder {
+                    Some(pv) => emit(&out, format_args!("bestmove {best} ponder {pv}")),
+                    None => emit(&out, format_args!("bestmove {best}")),
+                }
+                searcher
+            });
+        match spawned {
+            Ok(h) => self.thread = Some(h),
+            Err(e) => {
+                // Wątek się nie uruchomił; searcher przepadł razem z domknięciem.
+                self.say(format_args!(
+                    "info string błąd: nie można uruchomić wątku: {e}"
+                ));
+                self.searcher = Some(Searcher::new(Arc::clone(&self.tt), Arc::clone(&self.stop)));
+                let best = chess::generate_legal(&self.pos)
+                    .as_slice()
+                    .first()
+                    .copied()
+                    .unwrap_or(Move::NONE);
+                self.say(format_args!("bestmove {}", self.pos.move_to_uci(best)));
+            }
+        }
+    }
+
+    /// `perft N`: liczba węzłów z rozbiciem na ruchy korzenia (format jak w Stockfishu).
+    fn perft(&mut self, depth: Option<&str>) {
+        let Some(depth) = depth
+            .and_then(|d| d.parse::<u32>().ok())
+            .filter(|&d| d >= 1)
+        else {
+            return self.say(format_args!(
+                "info string błąd: perft wymaga głębokości >= 1"
+            ));
+        };
+        let start = std::time::Instant::now();
+        let mut total = 0;
+        let mut text = String::new();
+        for (m, n) in perft_divide(&mut self.pos, depth) {
+            text.push_str(&format!("{}: {n}\n", self.pos.move_to_uci(m)));
+            total += n;
+        }
+        let ms = start.elapsed().as_millis().max(1);
+        text.push_str(&format!("\nNodes searched: {total}\n"));
+        text.push_str(&format!(
+            "info string {} ms, {} nps",
+            ms,
+            total as u128 * 1000 / ms
+        ));
+        self.say(format_args!("{text}"));
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop_and_wait();
+    }
+}
+
+/// Wypisuje wynik `bench` w formacie czytanym przez OpenBench (`<N> nodes <M> nps`).
+pub fn write_bench(depth: u32, out: &mut impl Write) -> std::io::Result<()> {
+    let r = engine::bench(depth);
+    writeln!(out, "{} nodes {} nps", r.nodes, r.nps())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(lines: &[&str]) -> (String, Flow) {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        let mut flow = Flow::Continue;
+        for l in lines {
+            flow = s.handle(l);
+        }
+        s.wait();
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        (out, flow)
+    }
+
+    #[test]
+    fn setoption_parsing() {
+        assert_eq!(
+            parse_setoption("name Hash value 64"),
+            Some(("Hash", Some("64")))
+        );
+        assert_eq!(
+            parse_setoption("name Clear Hash"),
+            Some(("Clear Hash", None))
+        );
+        assert_eq!(
+            parse_setoption("name Move Overhead value 30"),
+            Some(("Move Overhead", Some("30")))
+        );
+        assert_eq!(
+            parse_setoption("name EvalFile value /a b/valueX:/c"),
+            Some(("EvalFile", Some("/a b/valueX:/c")))
+        );
+        assert_eq!(parse_setoption("name"), None);
+        assert_eq!(parse_setoption("nameHash value 1"), None);
+        assert_eq!(parse_setoption("Hash value 1"), None);
+    }
+
+    #[test]
+    fn uci_handshake_lists_options() {
+        let (out, _) = run(&["uci"]);
+        assert!(out.starts_with("id name chess_v3"));
+        assert!(out.contains("option name Hash type spin default 16 min 1 max 33554432"));
+        assert!(out.contains("option name Threads type spin default 1 min 1 max 1"));
+        for removed in [
+            "MultiPV",
+            "Ponder",
+            "UCI_ShowWDL",
+            "SyzygyPath",
+            "SyzygyProbeDepth",
+            "SyzygyProbeLimit",
+            "Syzygy50MoveRule",
+        ] {
+            assert!(!out.contains(removed), "usunięta opcja {removed} w uci");
+        }
+        assert!(out.trim_end().ends_with("uciok"));
+    }
+
+    #[test]
+    fn bad_input_is_reported_not_panicking() {
+        let (out, flow) = run(&[
+            "setoption name Threads value 0",
+            "setoption",
+            "xyz",
+            "isready",
+        ]);
+        assert!(out.contains("poza zakresem"));
+        assert!(out.contains("składnia setoption"));
+        assert!(out.contains("nieznana komenda: xyz"));
+        assert!(out.trim_end().ends_with("readyok"));
+        assert_eq!(flow, Flow::Continue);
+    }
+
+    #[test]
+    fn removed_options_are_rejected_with_info_string() {
+        for removed in [
+            "MultiPV",
+            "Ponder",
+            "UCI_ShowWDL",
+            "SyzygyPath",
+            "SyzygyProbeDepth",
+            "SyzygyProbeLimit",
+            "Syzygy50MoveRule",
+        ] {
+            let line = format!("setoption name {removed} value 2");
+            let (out, flow) = run(&[line.as_str()]);
+            assert_eq!(flow, Flow::Continue, "{removed}");
+            assert!(out.contains("nieznana opcja"), "{removed}: {out}");
+            assert!(out.contains(removed), "{removed}: {out}");
+        }
+    }
+
+    #[test]
+    fn setoption_during_search_does_not_block() {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        assert_eq!(s.handle("position startpos"), Flow::Continue);
+        assert_eq!(s.handle("go infinite"), Flow::Continue);
+        let start = std::time::Instant::now();
+        let flow = s.handle("setoption name Move Overhead value 50");
+        let elapsed = start.elapsed();
+        assert_eq!(flow, Flow::Continue);
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "setoption zablokowało się na {elapsed:?}"
+        );
+        let mid = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(mid.contains("podczas wyszukiwania"), "{mid}");
+        assert_eq!(s.handle("stop"), Flow::Continue);
+        s.wait();
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(
+            out.lines().last().unwrap_or("").starts_with("bestmove "),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn setoption_after_finished_search_is_accepted() {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        assert_eq!(s.handle("position startpos"), Flow::Continue);
+        assert_eq!(s.handle("go depth 1"), Flow::Continue);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !s.thread.as_ref().is_some_and(|h| h.is_finished()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "wyszukiwanie nie zakończyło się w czasie"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(
+            s.handle("setoption name Move Overhead value 50"),
+            Flow::Continue
+        );
+        assert_eq!(s.options.spin("Move Overhead"), 50);
+        assert_eq!(s.handle("isready"), Flow::Continue);
+        s.wait();
+        assert!(s.thread.is_none(), "wait musi dołączyć wątek wyszukiwania");
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(!out.contains("podczas wyszukiwania"), "{out}");
+        assert!(out.contains("bestmove "), "{out}");
+        assert!(out.contains("readyok"), "{out}");
+    }
+
+    #[test]
+    fn info_line_with_only_illegal_pv_move_has_no_pv_tag() {
+        let pos = Position::startpos();
+        let info = Info {
+            depth: 1,
+            seldepth: 1,
+            score: 0,
+            nodes: 1,
+            elapsed: std::time::Duration::from_millis(1),
+            hashfull: 0,
+            pv: vec![Move(0x0FFF)],
+        };
+        let line = info_line(&info, &pos);
+        assert!(line.contains("multipv 1"), "{line}");
+        assert!(!line.contains(" pv"), "{line}");
+        assert!(!line.trim_end().ends_with("pv"), "{line}");
+    }
+
+    #[test]
+    fn position_and_perft() {
+        let (out, _) = run(&["position startpos", "go perft 3"]);
+        assert!(out.contains("Nodes searched: 8902"), "{out}");
+        let (out, _) = run(&["position startpos moves e2e4", "perft 1"]);
+        assert!(out.contains("Nodes searched: 20"), "{out}");
+        let (out, _) = run(&["position fen 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", "perft 1"]);
+        assert!(out.contains("Nodes searched: 26"), "{out}");
+        assert!(out.contains("e1g1: 1"), "notacja standardowa roszady");
+    }
+
+    #[test]
+    fn chess960_option_switches_castling_notation() {
+        let (out, _) = run(&[
+            "setoption name UCI_Chess960 value true",
+            "position fen 4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1",
+            "perft 1",
+        ]);
+        assert!(out.contains("e1h1: 1") && out.contains("e1a1: 1"), "{out}");
+    }
+
+    #[test]
+    fn bad_position_keeps_previous_one() {
+        let (out, _) = run(&[
+            "position startpos moves e2e4",
+            "position startpos moves e2e5",
+            "position fen 8/8/8 w - - 0 1",
+            "position xyz",
+            "d",
+        ]);
+        assert!(out.contains("nielegalny ruch `e2e5`"));
+        assert!(out.contains("FEN:"));
+        assert!(out.contains("oczekiwano"));
+        assert!(out.contains("Fen: rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"));
+        assert!(parse_position("fen8/8/8/8/8/8/8/4K2k w - - 0 1", false).is_err());
+    }
+
+    #[test]
+    fn go_returns_a_legal_move_or_none() {
+        let (out, _) = run(&["position startpos", "go depth 1"]);
+        assert!(out.contains("multipv 1"), "{out}");
+        assert!(out.contains("tbhits 0"), "{out}");
+        let mv = out
+            .lines()
+            .last()
+            .unwrap()
+            .strip_prefix("bestmove ")
+            .unwrap();
+        assert!(Position::startpos().parse_uci_move(mv).is_some());
+        let (out, _) = run(&["position fen 7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", "go"]);
+        assert_eq!(out.lines().last(), Some("bestmove 0000"), "{out}");
+        assert!(out.contains("score mate 0"), "{out}");
+    }
+
+    #[test]
+    fn info_line_stops_pv_at_stale_move() {
+        let pos = Position::startpos();
+        let first = pos.parse_uci_move("a2a4").unwrap();
+        let stale = pos.parse_uci_move("a2a3").unwrap();
+        let info = Info {
+            depth: 1,
+            seldepth: 1,
+            score: 0,
+            nodes: 1,
+            elapsed: std::time::Duration::from_millis(1),
+            hashfull: 0,
+            pv: vec![first, stale],
+        };
+        let line = info_line(&info, &pos);
+        assert!(line.contains("multipv 1"), "{line}");
+        assert!(line.contains("tbhits 0"), "{line}");
+        assert!(line.contains("pv a2a4"), "{line}");
+        assert!(!line.contains("a2a3"), "{line}");
+    }
+
+    #[test]
+    fn evalfile_loads_network_and_rejects_bad_file() {
+        let dir = std::env::temp_dir().join(format!("chess_v3_evalfile_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("losowa.nnue");
+        std::fs::write(&good, nnue::random_network(16, 5).to_bytes()).unwrap();
+        let bad = dir.join("zla.nnue");
+        std::fs::write(&bad, b"PZNN-zle").unwrap();
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        s.handle(&format!("setoption name EvalFile value {}", good.display()));
+        let loaded = s.options.string("EvalFile").to_string();
+        let good_net = Arc::clone(
+            s.searcher
+                .as_ref()
+                .unwrap()
+                .network()
+                .expect("sieć po załadowaniu dobrego pliku"),
+        );
+        assert_eq!(good_net.hidden, 16);
+        s.handle(&format!("setoption name EvalFile value {}", bad.display()));
+        assert_eq!(s.options.string("EvalFile"), loaded);
+        let active = s
+            .searcher
+            .as_ref()
+            .unwrap()
+            .network()
+            .expect("sieć po nieudanym EvalFile");
+        assert!(
+            Arc::ptr_eq(&good_net, active),
+            "nieudany EvalFile nie może podmienić aktywnej sieci"
+        );
+        s.handle("position startpos");
+        s.handle("go depth 4");
+        s.wait();
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("Network(768→16x2→1"), "{out}");
+        assert!(out.contains("zostaje poprzednia sieć"), "{out}");
+        assert!(
+            out.lines().last().unwrap().starts_with("bestmove "),
+            "{out}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn quit_stops_the_loop() {
+        assert_eq!(run(&["quit"]).1, Flow::Quit);
+    }
+
+    #[test]
+    fn bench_output_matches_openbench_format() {
+        let (out, _) = run(&["bench 1"]);
+        let line = out.lines().last().unwrap();
+        let parts: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(parts.len(), 4, "{line}");
+        assert!(parts[0].parse::<u64>().is_ok() && parts[2].parse::<u64>().is_ok());
+        assert_eq!((parts[1], parts[3]), ("nodes", "nps"));
+    }
+}

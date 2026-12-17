@@ -1,0 +1,22 @@
+[package]
+name = "uci"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "chess_v3"
+path = "src/main.rs"
+
+[features]
+# Parametry przeszukiwania jako opcje UCI do strojenia SPSA (PLAN.md 2.3).
+tune = []
+
+[dependencies]
+chess.workspace = true
+engine.workspace = true
+nnue.workspace = true
+
+[lints]
+workspace = true

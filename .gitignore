@@ -1,0 +1,7 @@
+/target
+/target-*
+/tools/
+/data/
+*.nnue
+*.pgn
+!/books/*.pgn
