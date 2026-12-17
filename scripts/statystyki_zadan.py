@@ -8,7 +8,7 @@
 panele jeden pod drugim, każdy z własną osią: odsetek rozwiązanych zadań i ranking silnika
 na skali zadań Lichessa. Oś X to czas (data commita), więc odstępy między punktami
 odpowiadają odstępom w czasie. Napisy na wykresie po angielsku. Kolory i tryb ciemny przez prefers-color-scheme; najechanie na punkt
-pokazuje commit (element <title>). Bez zależności poza biblioteką standardową.
+pokazuje od razu jego wartość (CSS :hover) i, po chwili, commit (element <title>). Bez zależności poza biblioteką standardową.
 """
 
 import csv
@@ -82,9 +82,12 @@ def panel(punkty, y0, wys, tytul, jednostka, krok, x_px, szer, lewo):
         d = " ".join(f"{x:.1f},{y:.1f}" for x, y in xy)
         out.append(f'<polyline class="linia" points="{d}"/>')
     for (x, y), (opis, w, _) in zip(xy, punkty):
+        # Dymek z wartością widoczny od razu po najechaniu (CSS :hover), <title> z opisem commita.
+        kot = "end" if x > lewo + szer - 40 else "start" if x < lewo + 40 else "middle"
         out.append(
             f'<g class="pkt"><circle class="cel" cx="{x:.1f}" cy="{y:.1f}" r="10"/>'
             f'<circle class="kropka" cx="{x:.1f}" cy="{y:.1f}" r="4"/>'
+            f'<text class="dymek" x="{x:.1f}" y="{y - 12:.1f}" text-anchor="{kot}">{w:g}{jednostka}</text>'
             f"<title>{escape(opis)}: {w:g}{jednostka}</title></g>"
         )
     x, y = xy[-1]
@@ -140,6 +143,9 @@ def rysuj(wiersze, czas, panele, podpis, aria, svg):
   .kropka { fill: #257de0; stroke: #ffffff; stroke-width: 2; }
   .cel { fill: transparent; }
   .pkt:hover .kropka { r: 6; }
+  .dymek { display: none; font-size: 12px; font-weight: 600; fill: #191919;
+    paint-order: stroke; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+  .pkt:hover .dymek { display: inline; }
   @media (prefers-color-scheme: dark) {
     .tlo { fill: #191919; }
     .tytul, .wartosc { fill: #efefef; }
@@ -147,6 +153,7 @@ def rysuj(wiersze, czas, panele, podpis, aria, svg):
     .siatka { stroke: #383838; }
     .linia { stroke: #338ced; }
     .kropka { fill: #338ced; stroke: #191919; }
+    .dymek { fill: #efefef; stroke: #191919; }
   }"""
     H = len(panele) * HP + 22
     tresc = "\n".join(elementy)

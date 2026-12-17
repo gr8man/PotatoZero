@@ -4,6 +4,7 @@
 fn output_saturates_instead_of_overflowing_at_extreme_quantization() {
     let net = nnue::Network {
         hidden: 1,
+        pairwise: false,
         scale: i32::MAX,
         qa: i32::MAX,
         qb: 1,
@@ -19,6 +20,7 @@ fn output_saturates_instead_of_overflowing_at_extreme_quantization() {
 fn output_handles_zero_quantization_constants_without_panicking() {
     let net = nnue::Network {
         hidden: 1,
+        pairwise: false,
         scale: i32::MAX,
         qa: 0,
         qb: 0,

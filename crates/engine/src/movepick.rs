@@ -84,7 +84,7 @@ impl Default for CorrHist {
 impl CorrHist {
     #[inline]
     fn slots(pos: &Position) -> (usize, usize, usize, usize) {
-        let (_, pawn, np, _, _) = pos.keys();
+        let (_, pawn, np) = pos.keys();
         let m = CORR_SIZE - 1;
         (
             pos.side_to_move().idx(),

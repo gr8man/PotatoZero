@@ -16,8 +16,9 @@ use chess::{Color, Move, MoveKind, Piece, PieceType, Position, Square};
 
 include!(concat!(env!("OUT_DIR"), "/wbudowana.rs"));
 
-/// Wersja formatu pliku sieci. Zmiana architektury = nowa wersja i nowy konwerter.
+/// Wersja formatu pliku sieci: 1 = SCReLU (`w1`: 2H), 2 = Pairwise SCReLU (`w1`: H, H parzyste).
 pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION_PAIRWISE: u32 = 2;
 pub const MAGIC: &[u8; 4] = b"PZNN";
 pub const INPUTS: usize = 768;
 pub const MAX_HIDDEN: usize = 4096;
@@ -27,6 +28,7 @@ const HEADER: usize = 28;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Network {
     pub hidden: usize,
+    pub pairwise: bool,
     pub scale: i32,
     pub qa: i32,
     pub qb: i32,
@@ -40,8 +42,12 @@ impl std::fmt::Debug for Network {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Network(768→{}x2→1, skala {}, QA {}, QB {})",
-            self.hidden, self.scale, self.qa, self.qb
+            "Network(768→{}x2→1{}, skala {}, QA {}, QB {})",
+            self.hidden,
+            if self.pairwise { " pairwise" } else { "" },
+            self.scale,
+            self.qa,
+            self.qb
         )
     }
 }
@@ -71,9 +77,10 @@ fn read_i16s(b: &[u8]) -> Vec<i16> {
 }
 
 impl Network {
-    /// Rozmiar danych (bez nagłówka) dla danego H.
-    fn payload_len(hidden: usize) -> usize {
-        2 * (INPUTS * hidden + hidden + 2 * hidden) + 4
+    /// Rozmiar danych (bez nagłówka) dla danego H i trybu pairwise.
+    fn payload_len(hidden: usize, pairwise: bool) -> usize {
+        let w1_len = if pairwise { hidden } else { 2 * hidden };
+        2 * (INPUTS * hidden + hidden + w1_len) + 4
     }
 
     /// Wczytuje sieć z bajtów pliku; błąd zamiast paniki przy złym pliku.
@@ -83,13 +90,14 @@ impl Network {
         }
         let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let version = u32_at(4);
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != FORMAT_VERSION_PAIRWISE {
             return Err(format!(
-                "wersja formatu {version}, obsługiwana {FORMAT_VERSION}"
+                "wersja formatu {version}, obsługiwane {FORMAT_VERSION} lub {FORMAT_VERSION_PAIRWISE}"
             ));
         }
+        let pairwise = version == FORMAT_VERSION_PAIRWISE;
         let hidden = u32_at(8) as usize;
-        if hidden == 0 || hidden > MAX_HIDDEN {
+        if hidden == 0 || hidden > MAX_HIDDEN || (pairwise && !hidden.is_multiple_of(2)) {
             return Err(format!("zła szerokość warstwy ukrytej {hidden}"));
         }
         let (scale, qa, qb) = (u32_at(12) as i32, u32_at(16) as i32, u32_at(20) as i32);
@@ -99,21 +107,24 @@ impl Network {
             ));
         }
         let data = &b[HEADER..];
-        if data.len() != Network::payload_len(hidden) {
+        let expected_len = Network::payload_len(hidden, pairwise);
+        if data.len() != expected_len {
             return Err(format!(
                 "zły rozmiar danych: {} B, oczekiwano {} B",
                 data.len(),
-                Network::payload_len(hidden)
+                expected_len
             ));
         }
         if crc32(data) != u32_at(24) {
             return Err("suma kontrolna się nie zgadza (uszkodzony plik)".into());
         }
+        let w1_bytes = if pairwise { 2 * hidden } else { 4 * hidden };
         let (w0, rest) = data.split_at(2 * INPUTS * hidden);
         let (b0, rest) = rest.split_at(2 * hidden);
-        let (w1, rest) = rest.split_at(4 * hidden);
+        let (w1, rest) = rest.split_at(w1_bytes);
         Ok(Network {
             hidden,
+            pairwise,
             scale,
             qa,
             qb,
@@ -131,15 +142,20 @@ impl Network {
 
     /// Plik w formacie PZNN (konwerter z bulleta i testy).
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut data = Vec::with_capacity(Network::payload_len(self.hidden));
+        let mut data = Vec::with_capacity(Network::payload_len(self.hidden, self.pairwise));
         for v in self.w0.iter().chain(&self.b0).chain(&self.w1) {
             data.extend_from_slice(&v.to_le_bytes());
         }
         data.extend_from_slice(&self.b1.to_le_bytes());
         let mut out = Vec::with_capacity(HEADER + data.len());
         out.extend_from_slice(MAGIC);
+        let ver = if self.pairwise {
+            FORMAT_VERSION_PAIRWISE
+        } else {
+            FORMAT_VERSION
+        };
         for v in [
-            FORMAT_VERSION,
+            ver,
             self.hidden as u32,
             self.scale as u32,
             self.qa as u32,
@@ -165,16 +181,35 @@ impl Network {
 
     /// Wyjście sieci w centypionach z perspektywy właściciela `us`.
     pub fn output(&self, us: &[i16], them: &[i16]) -> i32 {
-        let h = self.hidden;
-        let sum = simd::screlu_dot(us, &self.w1[..h], self.qa)
-            + simd::screlu_dot(them, &self.w1[h..], self.qa);
+        let sum = if self.pairwise {
+            let h2 = self.hidden / 2;
+            simd::pairwise_dot(&us[..h2], &us[h2..], &self.w1[..h2], self.qa)
+                + simd::pairwise_dot(&them[..h2], &them[h2..], &self.w1[h2..], self.qa)
+        } else {
+            let h = self.hidden;
+            simd::screlu_dot(us, &self.w1[..h], self.qa)
+                + simd::screlu_dot(them, &self.w1[h..], self.qa)
+        };
         self.finish(sum)
     }
 
     /// Jak [`Network::output`], ale szybciej; tylko gdy [`Network::small_output_weights`].
     pub fn output_small(&self, us: &[i16], them: &[i16]) -> i32 {
-        let h = self.hidden;
-        let sum = simd::screlu_dot_small_pair(us, &self.w1[..h], them, &self.w1[h..], self.qa);
+        let sum = if self.pairwise {
+            let h2 = self.hidden / 2;
+            simd::pairwise_dot_small_pair(
+                &us[..h2],
+                &us[h2..],
+                &self.w1[..h2],
+                &them[..h2],
+                &them[h2..],
+                &self.w1[h2..],
+                self.qa,
+            )
+        } else {
+            let h = self.hidden;
+            simd::screlu_dot_small_pair(us, &self.w1[..h], them, &self.w1[h..], self.qa)
+        };
         self.finish(sum)
     }
 
@@ -486,6 +521,38 @@ pub mod simd {
         sum
     }
 
+    /// Wersja pairwise: Σ clamp(a_i, 0, QA) · clamp(b_i, 0, QA) · w_i.
+    #[inline(always)]
+    fn pairwise_dot_impl(a: &[i16], b: &[i16], w: &[i16], qa: i32) -> i64 {
+        let qa = i64::from(qa.max(0));
+        a.iter()
+            .zip(b)
+            .zip(w)
+            .map(|((&x, &y), &w)| {
+                let cx = i64::from(x).clamp(0, qa);
+                let cy = i64::from(y).clamp(0, qa);
+                cx * cy * i64::from(w)
+            })
+            .sum()
+    }
+
+    /// Wersja pairwise dla |w| ≤ 127, QA ≤ 255.
+    #[inline(always)]
+    fn pairwise_dot_small_impl(a: &[i16], b: &[i16], w: &[i16], qa: i32) -> i64 {
+        let qa = qa.clamp(0, 255) as i16;
+        let mut sum: i64 = 0;
+        for ((ca, cb), cw) in a.chunks(BLOK).zip(b.chunks(BLOK)).zip(w.chunks(BLOK)) {
+            let mut part: i32 = 0;
+            for ((&x, &y), &w) in ca.iter().zip(cb).zip(cw) {
+                let cx = x.clamp(0, qa);
+                let cy = y.clamp(0, qa);
+                part += i32::from(cx) * i32::from(cy.wrapping_mul(w));
+            }
+            sum += i64::from(part);
+        }
+        sum
+    }
+
     /// Długość bloku sumy w i32: 64 · 255 · 32385 < 2^31 (także w każdym torze AVX2).
     const BLOK: usize = 64;
 
@@ -617,6 +684,80 @@ pub mod simd {
         #[target_feature(enable = "avx2")]
         pub unsafe fn screlu_dot(acc: &[i16], w: &[i16], qa: i32) -> i64 {
             super::screlu_dot_impl(acc, w, qa)
+        }
+
+        #[target_feature(enable = "avx2")]
+        #[inline]
+        unsafe fn pairwise_madd_step(
+            pa: *const i16,
+            pb: *const i16,
+            pw: *const i16,
+            offset: usize,
+            zero: __m256i,
+            gora: __m256i,
+        ) -> __m256i {
+            // SAFETY: wywołujący gwarantuje `offset + 16 <= n`.
+            let xa = unsafe { _mm256_loadu_si256(pa.add(offset).cast()) };
+            let xb = unsafe { _mm256_loadu_si256(pb.add(offset).cast()) };
+            let v = unsafe { _mm256_loadu_si256(pw.add(offset).cast()) };
+            let ya = _mm256_min_epi16(_mm256_max_epi16(xa, zero), gora);
+            let yb = _mm256_min_epi16(_mm256_max_epi16(xb, zero), gora);
+            let t = _mm256_mullo_epi16(yb, v);
+            _mm256_madd_epi16(ya, t)
+        }
+
+        #[target_feature(enable = "avx2")]
+        unsafe fn pairwise_dot_small_inner(a: &[i16], b: &[i16], w: &[i16], qa: i32) -> i64 {
+            let n = a.len().min(b.len()).min(w.len());
+            let wektory = n / 16;
+            let (pa, pb, pw) = (a.as_ptr(), b.as_ptr(), w.as_ptr());
+            let zero = _mm256_setzero_si256();
+            let gora = _mm256_set1_epi16(qa.clamp(0, 255) as i16);
+            let mut vsum = _mm256_setzero_si256();
+            let mut i = 0;
+            while i < wektory {
+                let koniec = (i + 64).min(wektory);
+                let mut part0 = _mm256_setzero_si256();
+                let mut part1 = _mm256_setzero_si256();
+                while i + 1 < koniec {
+                    let m0 = unsafe { pairwise_madd_step(pa, pb, pw, i * 16, zero, gora) };
+                    let m1 = unsafe { pairwise_madd_step(pa, pb, pw, (i + 1) * 16, zero, gora) };
+                    part0 = _mm256_add_epi32(part0, m0);
+                    part1 = _mm256_add_epi32(part1, m1);
+                    i += 2;
+                }
+                if i < koniec {
+                    part0 = _mm256_add_epi32(part0, unsafe {
+                        pairwise_madd_step(pa, pb, pw, i * 16, zero, gora)
+                    });
+                    i += 1;
+                }
+                let part = _mm256_add_epi32(part0, part1);
+                let lo = _mm256_cvtepi32_epi64(_mm256_castsi256_si128(part));
+                let hi = _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(part));
+                vsum = _mm256_add_epi64(vsum, _mm256_add_epi64(lo, hi));
+            }
+            let mut tory = [0i64; 4];
+            unsafe { _mm256_storeu_si256(tory.as_mut_ptr().cast(), vsum) };
+            let sum = tory[0] + tory[1] + tory[2] + tory[3];
+            let reszta = wektory * 16;
+            sum + super::pairwise_dot_small_impl(&a[reszta..n], &b[reszta..n], &w[reszta..n], qa)
+        }
+
+        #[target_feature(enable = "avx2")]
+        pub unsafe fn pairwise_dot_small_pair(
+            us_a: &[i16],
+            us_b: &[i16],
+            w_us: &[i16],
+            them_a: &[i16],
+            them_b: &[i16],
+            w_them: &[i16],
+            qa: i32,
+        ) -> i64 {
+            unsafe {
+                pairwise_dot_small_inner(us_a, us_b, w_us, qa)
+                    + pairwise_dot_small_inner(them_a, them_b, w_them, qa)
+            }
         }
 
         #[target_feature(enable = "avx2")]
@@ -843,6 +984,38 @@ pub mod simd {
         screlu_dot_small_impl(us, w_us, qa) + screlu_dot_small_impl(them, w_them, qa)
     }
 
+    /// Σ clamp(a_i, 0, QA) · clamp(b_i, 0, QA) · w_i.
+    #[inline]
+    pub fn pairwise_dot(a: &[i16], b: &[i16], w: &[i16], qa: i32) -> i64 {
+        pairwise_dot_impl(a, b, w, qa)
+    }
+
+    /// Para akumulatorów pairwise dla |w| ≤ 127 i QA ≤ 255.
+    #[inline]
+    pub fn pairwise_dot_small_pair(
+        us_a: &[i16],
+        us_b: &[i16],
+        w_us: &[i16],
+        them_a: &[i16],
+        them_b: &[i16],
+        w_them: &[i16],
+        qa: i32,
+    ) -> i64 {
+        debug_assert!(
+            w_us.iter().all(|&w| (-127..=127).contains(&w))
+                && w_them.iter().all(|&w| (-127..=127).contains(&w))
+                && (0..=255).contains(&qa)
+        );
+        #[cfg(target_arch = "x86_64")]
+        if avx2() {
+            return unsafe {
+                avx2::pairwise_dot_small_pair(us_a, us_b, w_us, them_a, them_b, w_them, qa)
+            };
+        }
+        pairwise_dot_small_impl(us_a, us_b, w_us, qa)
+            + pairwise_dot_small_impl(them_a, them_b, w_them, qa)
+    }
+
     /// `to = from + a - s` (modulo 2^16).
     #[inline]
     pub fn add1_sub1(to: &mut [i16], from: &[i16], a: &[i16], s: &[i16]) {
@@ -983,6 +1156,7 @@ pub mod simd {
             ] {
                 let net = super::super::Network {
                     hidden: 1,
+                    pairwise: false,
                     scale,
                     qa,
                     qb,
@@ -1028,6 +1202,18 @@ pub mod simd {
                 assert_eq!(screlu_dot(&a, &w, qa), want);
             }
         }
+
+        #[test]
+        fn pairwise_dot_small_pair_matches_reference() {
+            let (ua, ub, wu) = (data(133, 3), data(133, 5), data(133, 7));
+            let (ta, tb, wt) = (data(133, 11), data(133, 13), data(133, 17));
+            let wu: Vec<i16> = wu.into_iter().map(|v| v.clamp(-127, 127)).collect();
+            let wt: Vec<i16> = wt.into_iter().map(|v| v.clamp(-127, 127)).collect();
+            assert_eq!(
+                pairwise_dot_small_pair(&ua, &ub, &wu, &ta, &tb, &wt, 255),
+                pairwise_dot(&ua, &ub, &wu, 255) + pairwise_dot(&ta, &tb, &wt, 255)
+            );
+        }
     }
 }
 
@@ -1042,6 +1228,7 @@ pub fn random_network(hidden: usize, seed: u64) -> Network {
     };
     Network {
         hidden,
+        pairwise: false,
         scale: 400,
         qa: 255,
         qb: 64,

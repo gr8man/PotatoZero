@@ -33,10 +33,6 @@ pub struct StateInfo {
     pub pawn_key: u64,
     /// Figury (z królem) bez pionów, osobno dla każdego koloru.
     pub non_pawn_key: [u64; 2],
-    /// Skoczki i gońce obu kolorów.
-    pub minor_key: u64,
-    /// Wieże i hetmany obu kolorów.
-    pub major_key: u64,
     pub castling: u8,
     pub ep: Option<Square>,
     pub rule50: u16,
@@ -63,8 +59,6 @@ impl StateInfo {
         key: 0,
         pawn_key: 0,
         non_pawn_key: [0; 2],
-        minor_key: 0,
-        major_key: 0,
         castling: 0,
         ep: None,
         rule50: 0,
@@ -358,8 +352,6 @@ impl Position {
         st.key = 0;
         st.pawn_key = 0;
         st.non_pawn_key = [0; 2];
-        st.minor_key = 0;
-        st.major_key = 0;
         for sq in Squares(self.occupied()) {
             xor_piece(&mut st, self.board[sq.idx()].unwrap(), sq);
         }
@@ -506,8 +498,6 @@ impl Position {
             key: prev.key,
             pawn_key: prev.pawn_key,
             non_pawn_key: prev.non_pawn_key,
-            minor_key: prev.minor_key,
-            major_key: prev.major_key,
             castling: prev.castling,
             ep: None,
             rule50: prev.rule50.saturating_add(1),
@@ -876,7 +866,7 @@ impl Position {
     }
 
     /// Przelicza klucze od zera (do testów spójności kluczy inkrementalnych).
-    pub fn recompute_keys(&self) -> (u64, u64, [u64; 2], u64, u64) {
+    pub fn recompute_keys(&self) -> (u64, u64, [u64; 2]) {
         let mut st = StateInfo::EMPTY;
         for sq in Squares(self.occupied()) {
             xor_piece(&mut st, self.board[sq.idx()].unwrap(), sq);
@@ -888,19 +878,13 @@ impl Position {
         if let Some(ep) = self.ep_square() {
             key ^= KEYS.ep_file[ep.file() as usize];
         }
-        (
-            key,
-            st.pawn_key,
-            st.non_pawn_key,
-            st.minor_key,
-            st.major_key,
-        )
+        (key, st.pawn_key, st.non_pawn_key)
     }
 
     /// Klucze bieżącego stanu w tej samej postaci co `recompute_keys`.
-    pub fn keys(&self) -> (u64, u64, [u64; 2], u64, u64) {
+    pub fn keys(&self) -> (u64, u64, [u64; 2]) {
         let s = self.state();
-        (s.key, s.pawn_key, s.non_pawn_key, s.minor_key, s.major_key)
+        (s.key, s.pawn_key, s.non_pawn_key)
     }
 }
 
@@ -921,14 +905,7 @@ fn xor_piece(st: &mut StateInfo, p: Piece, sq: Square) {
     st.key ^= k;
     match p.kind {
         PieceType::Pawn => st.pawn_key ^= k,
-        kind => {
-            st.non_pawn_key[p.color.idx()] ^= k;
-            match kind {
-                PieceType::Knight | PieceType::Bishop => st.minor_key ^= k,
-                PieceType::Rook | PieceType::Queen => st.major_key ^= k,
-                _ => {}
-            }
-        }
+        _ => st.non_pawn_key[p.color.idx()] ^= k,
     }
 }
 
