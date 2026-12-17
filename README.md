@@ -1,4 +1,4 @@
-# PotatoZero (chess_v3)
+# PotatoZero
 
 A UCI chess engine written in Rust, with an NNUE evaluation.
 
@@ -6,10 +6,10 @@ A UCI chess engine written in Rust, with an NNUE evaluation.
 
 ```bash
 scripts/zbuduj_silnik.sh      # downloads the net named in siec.txt (GitHub release), builds, runs bench
-make EXE=chess_v3 EVALFILE=pz003.nnue   # or: build with a net you already have
+make EXE=potatozero EVALFILE=pz003.nnue   # or: build with a net you already have
 ```
 
-The binary speaks UCI on standard input. `chess_v3 bench` prints the bench signature
+The binary speaks UCI on standard input. `potatozero bench` prints the bench signature
 (`<N> nodes <M> nps`); every commit message carries it as `Bench: N`. Without a net the
 engine falls back to a hand-written evaluation.
 
@@ -18,7 +18,7 @@ engine falls back to a hand-written evaluation.
 | `crates/chess` | board, move generation, FEN, perft |
 | `crates/engine` | search, evaluation, TT, `bench` |
 | `crates/nnue` | network format, accumulator, SIMD |
-| `crates/uci` | the `chess_v3` binary (UCI, `bench`, puzzle test) |
+| `crates/uci` | the `potatozero` binary (UCI, `bench`, puzzle test) |
 
 ## Statistics
 
@@ -43,7 +43,7 @@ not single points.
 
 ![Latest run per anchor](https://raw.githubusercontent.com/gr8man/PotatoZero/statystyki/rating-ostatni.svg)
 
-Wins, draws and losses of chess_v3 against each anchor, one bar per weekly run (score
+Wins, draws and losses of PotatoZero against each anchor, one bar per weekly run (score
 under each bar), to see whether it gains on each engine:
 
 ![Results per anchor](https://raw.githubusercontent.com/gr8man/PotatoZero/statystyki/rating-mecze.svg)

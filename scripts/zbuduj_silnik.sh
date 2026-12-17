@@ -9,7 +9,7 @@ if [ "$SIEC" != brak ]; then
   EVAL=$(scripts/pobierz_siec.sh)
 fi
 echo "Budowanie silnika (sieć: $SIEC)..." >&2
-CHESS_V3_EVALFILE=$EVAL RUSTFLAGS="-C target-cpu=native" cargo build --release -q -p uci >&2
-BIN=$(realpath "${CARGO_TARGET_DIR:-target}")/release/chess_v3
+POTATOZERO_EVALFILE=$EVAL RUSTFLAGS="-C target-cpu=native" cargo build --release -q -p uci >&2
+BIN=$(realpath "${CARGO_TARGET_DIR:-target}")/release/potatozero
 "$BIN" bench >&2
 echo "$BIN"

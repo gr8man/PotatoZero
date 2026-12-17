@@ -92,7 +92,7 @@ jobs:
           ref: main
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: chess_v3 with the net from siec.txt
+      - name: PotatoZero with the net from siec.txt
         run: echo "BIN=$(scripts/zbuduj_silnik.sh)" >> "$GITHUB_ENV"
 
       - name: Anchor ${{ matrix.anchor.name }}
@@ -111,7 +111,7 @@ jobs:
         run: |
           # One game per core minus one; both engines on one thread, no pondering.
           OUT=match LIMIT_PARTII=$(( $(nproc) - 1 )) scripts/mecz.sh "rating-${{ matrix.anchor.id }}" \
-            -engine cmd="$BIN" name=chess_v3 \
+            -engine cmd="$BIN" name=PotatoZero \
             -engine cmd="$ANCHOR" "name=${{ matrix.anchor.name }}" \
             -each tc="$TC" option.Hash=64 option.Threads=1 \
             -openings file=books/8moves_v3.pgn format=pgn order=random \

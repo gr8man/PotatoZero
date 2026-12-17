@@ -7,12 +7,12 @@
     scripts/rating.py anchors HISTORY.csv rating-mecze.svg
     scripts/rating.py table HISTORY.csv rating-ostatni.svg
 
-`result` reads the fastchess output of one match (chess_v3 first, the anchor second) and
+`result` reads the fastchess output of one match (PotatoZero first, the anchor second) and
 writes the estimate for that anchor: anchor rating + Elo difference, with its error margin.
 `add` appends one row per commit (replacing an earlier row for the same commit) with the
 median of the per-anchor estimates. `chart` draws the median over time (hover a point for
 the per-anchor numbers), using the same renderer as the puzzle chart. `anchors` draws one
-panel per anchor with the wins, draws and losses of chess_v3 in every run (last 26 runs);
+panel per anchor with the wins, draws and losses of PotatoZero in every run (last 26 runs);
 `table` draws the latest run as a table.
 """
 
@@ -231,7 +231,7 @@ def anchors_chart(argv):
     bar = min(48, slot * 0.7)
     out = [f'<text class="tytul" x="{left}" y="24">Wins, draws and losses against each anchor</text>',
            f'<text class="os" x="{W - right}" y="44" text-anchor="end">'
-           f'under each bar: date and score of chess_v3</text>']
+           f'under each bar: date and score of PotatoZero</text>']
     lx = left
     for cls, label in (("w", "Wins"), ("d", "Draws"), ("l", "Losses")):
         out.append(f'<rect class="{cls}" x="{lx}" y="35" width="10" height="10" rx="2"/>')

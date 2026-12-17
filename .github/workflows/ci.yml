@@ -27,8 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: make EXE=chess_v3-${{ matrix.cpu }} ARCH=${{ matrix.cpu }}
-      - run: ./chess_v3-${{ matrix.cpu }} bench
+      - run: make EXE=potatozero-${{ matrix.cpu }} ARCH=${{ matrix.cpu }}
+      - run: ./potatozero-${{ matrix.cpu }} bench
         if: matrix.cpu != 'x86-64-v4'
 
   aarch64:
@@ -38,4 +38,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --workspace --quiet
-      - run: make EXE=chess_v3-aarch64 ARCH=native && ./chess_v3-aarch64 bench
+      - run: make EXE=potatozero-aarch64 ARCH=native && ./potatozero-aarch64 bench

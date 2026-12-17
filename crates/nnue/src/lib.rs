@@ -152,7 +152,7 @@ impl Network {
         out
     }
 
-    /// Sieć wbudowana przy kompilacji (`CHESS_V3_EVALFILE`), jeśli jest.
+    /// Sieć wbudowana przy kompilacji (`POTATOZERO_EVALFILE`), jeśli jest.
     pub fn embedded() -> Option<Result<Network, String>> {
         WBUDOWANA.map(Network::from_bytes)
     }
@@ -774,7 +774,7 @@ pub mod simd {
         }
     }
 
-    /// Czy używać wersji AVX2 (sprawdzane raz; `CHESS_V3_BEZ_SIMD=1` wyłącza, do testów).
+    /// Czy używać wersji AVX2 (sprawdzane raz; `POTATOZERO_BEZ_SIMD=1` wyłącza, do testów).
     #[cfg(target_arch = "x86_64")]
     #[inline]
     pub fn avx2() -> bool {
@@ -785,7 +785,7 @@ pub mod simd {
             2 => false,
             _ => {
                 let tak = std::is_x86_feature_detected!("avx2")
-                    && std::env::var_os("CHESS_V3_BEZ_SIMD").is_none();
+                    && std::env::var_os("POTATOZERO_BEZ_SIMD").is_none();
                 STAN.store(if tak { 1 } else { 2 }, Ordering::Relaxed);
                 tak
             }

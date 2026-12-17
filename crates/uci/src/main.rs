@@ -1,5 +1,5 @@
-//! Binarka silnika. `chess_v3 bench [głębokość]` uruchamia bench i kończy (tak wywołuje
-//! OpenBench); `chess_v3 zadania ...` liczy test zadań taktycznych (`engine::zadania`);
+//! Binarka silnika. `potatozero bench [głębokość]` uruchamia bench i kończy (tak wywołuje
+//! OpenBench); `potatozero zadania ...` liczy test zadań taktycznych (`engine::zadania`);
 //! bez argumentów czyta komendy UCI ze standardowego wejścia.
 
 use std::io::{self, BufRead, Write};
@@ -28,7 +28,7 @@ fn main() -> io::Result<()> {
             Err(e) => {
                 eprintln!("zadania: {e}");
                 eprintln!(
-                    "użycie: chess_v3 zadania [--plik books/zadania.csv] [--czas 300 | --nodes N] \
+                    "użycie: potatozero zadania [--plik books/zadania.csv] [--czas 300 | --nodes N] \
                      [--threads T] [--limit N] [--hash MB] [--silnik ŚCIEŻKA] \
                      [--wynik WYNIK.csv] [--porownaj STARY.csv] [--pokaz N] [--json PLIK]"
                 );

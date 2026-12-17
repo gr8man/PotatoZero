@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const BIN: &str = env!("CARGO_BIN_EXE_chess_v3");
+const BIN: &str = env!("CARGO_BIN_EXE_potatozero");
 
 fn talk(input: &str) -> String {
     let mut child = Command::new(BIN)

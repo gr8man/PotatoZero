@@ -1,7 +1,7 @@
 //! Test zadań taktycznych (jak walidator puzzli w chess_v2): ile zadań z Lichessa silnik
 //! rozwiązuje przy stałej liczbie węzłów na ruch.
 //!
-//! `chess_v3 zadania [--plik books/zadania.csv] [--czas 300 | --nodes N] [--threads T]
+//! `potatozero zadania [--plik books/zadania.csv] [--czas 300 | --nodes N] [--threads T]
 //! [--limit N] [--hash MB] [--silnik ŚCIEŻKA] [--wynik WYNIK.csv] [--porownaj STARY.csv]`
 //!
 //! Zadanie: pierwszy ruch z rozwiązania gra przeciwnik, potem silnik musi trafić każdy swój

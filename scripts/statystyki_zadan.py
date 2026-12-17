@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Historia testu zadań (chess_v3 zadania --json) i jej wykres SVG.
+"""Historia testu zadań (potatozero zadania --json) i jej wykres SVG.
 
     scripts/statystyki_zadan.py dopisz WYNIK.json HISTORIA.csv --commit SHA --siec pz003 --opis "..."
     scripts/statystyki_zadan.py wykres HISTORIA.csv WYKRES.svg

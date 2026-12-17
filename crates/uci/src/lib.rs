@@ -18,7 +18,7 @@ use engine::search::{Info, Searcher};
 use engine::time::Limits;
 use engine::tt::Tt;
 
-pub const ENGINE_NAME: &str = "chess_v3";
+pub const ENGINE_NAME: &str = "PotatoZero";
 pub const ENGINE_AUTHOR: &str = "gr8man";
 
 /// Wynik obsługi jednej linii.
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn uci_handshake_lists_options() {
         let (out, _) = run(&["uci"]);
-        assert!(out.starts_with("id name chess_v3"));
+        assert!(out.starts_with("id name PotatoZero"));
         assert!(out.contains("option name Hash type spin default 16 min 1 max 33554432"));
         assert!(out.contains("option name Threads type spin default 1 min 1 max 1"));
         for removed in [
@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn evalfile_loads_network_and_rejects_bad_file() {
-        let dir = std::env::temp_dir().join(format!("chess_v3_evalfile_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("potatozero_evalfile_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("losowa.nnue");
         std::fs::write(&good, nnue::random_network(16, 5).to_bytes()).unwrap();

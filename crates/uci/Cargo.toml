@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "chess_v3"
+name = "potatozero"
 path = "src/main.rs"
 
 [features]
