@@ -25,19 +25,21 @@
 <text class="os" x="56" y="206.0" text-anchor="end">82%</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
 <text class="os" x="56" y="38.0" text-anchor="end">83%</text>
-<polyline class="linia" points="370.8,47.4 388.6,47.4"/>
+<polyline class="linia" points="370.8,47.4 388.6,47.4 589.6,84.4"/>
 <g class="pkt"><circle class="cel" cx="370.8" cy="47.4" r="10"/><circle class="kropka" cx="370.8" cy="47.4" r="4"/><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 82.92%</title></g>
 <g class="pkt"><circle class="cel" cx="388.6" cy="47.4" r="10"/><circle class="kropka" cx="388.6" cy="47.4" r="4"/><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 82.92%</title></g>
-<text class="wartosc" x="398.6" y="51.4">82.92%</text>
+<g class="pkt"><circle class="cel" cx="589.6" cy="84.4" r="10"/><circle class="kropka" cx="589.6" cy="84.4" r="4"/><title>22f660b (2026-12-17, pz003) Version 0.2.0: 82.7%</title></g>
+<text class="wartosc" x="599.6" y="88.4">82.7%</text>
 <text class="tytul" x="64" y="246">Rating on the Lichess puzzle scale</text>
 <line class="siatka" x1="64" x2="688" y1="432.0" y2="432.0"/>
 <text class="os" x="56" y="436.0" text-anchor="end">2725</text>
 <line class="siatka" x1="64" x2="688" y1="264.0" y2="264.0"/>
 <text class="os" x="56" y="268.0" text-anchor="end">2750</text>
-<polyline class="linia" points="370.8,277.4 388.6,277.4"/>
+<polyline class="linia" points="370.8,277.4 388.6,277.4 589.6,304.3"/>
 <g class="pkt"><circle class="cel" cx="370.8" cy="277.4" r="10"/><circle class="kropka" cx="370.8" cy="277.4" r="4"/><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 2748</title></g>
 <g class="pkt"><circle class="cel" cx="388.6" cy="277.4" r="10"/><circle class="kropka" cx="388.6" cy="277.4" r="4"/><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 2748</title></g>
-<text class="wartosc" x="398.6" y="281.4">2748</text>
+<g class="pkt"><circle class="cel" cx="589.6" cy="304.3" r="10"/><circle class="kropka" cx="589.6" cy="304.3" r="4"/><title>22f660b (2026-12-17, pz003) Version 0.2.0: 2744</title></g>
+<text class="wartosc" x="599.6" y="308.3">2744</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <line class="siatka" x1="64.0" x2="64.0" y1="432" y2="436"/>
 <text class="os" x="64.0" y="454" text-anchor="start">2026-12-16</text>
@@ -47,5 +49,5 @@
 <line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
 <line class="siatka" x1="688.0" x2="688.0" y1="432" y2="436"/>
 <text class="os" x="688.0" y="454" text-anchor="end">2026-12-18</text>
-<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit 1d4cf74 (pz003): 24,876 solved</text>
+<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit 22f660b (pz003): 24,809 solved</text>
 </svg>
