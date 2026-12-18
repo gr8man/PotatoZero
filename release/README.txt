@@ -2,7 +2,7 @@ PotatoZero: a UCI chess engine with an NNUE evaluation
 =======================================================
 
 Engine:   @WERSJA@ (release @TAG@, commit @COMMIT@)
-Package:  @SYSTEM@, @CPU@
+Package:  @SYSTEM@, @WARIANT@ (@CPU@)
 Net:      @SIEC@.nnue (built into the binary)
 SHA-256:  @SHA@
 Bench:    @BENCH@ nodes (`@EXE@ bench`)
@@ -16,10 +16,11 @@ README.txt   this file
 
 Which package
 -------------
-x86-64-v3  for CPUs with AVX2: Intel Haswell (2013) and later, AMD Zen and later.
-           Faster (about 8% on bench).
-x86-64-v2  for older 64-bit CPUs (SSE4.2 and POPCNT, about 2009 and later).
-If the v3 binary stops at once or reports an illegal instruction, use v2.
+modern      for almost every computer from the last 10 years: CPUs with AVX2, i.e.
+            Intel Core 4th generation (Haswell, 2013) and later, AMD Ryzen and later.
+            About 8% faster.
+compatible  for older 64-bit CPUs (about 2009 and later). Same engine, a bit slower.
+If the modern build closes at once or reports an illegal instruction, use compatible.
 
 Use
 ---

@@ -1,11 +1,12 @@
 # Release packages: when a release is published (engine vX.Y.Z or net pzNNN), builds
 # PotatoZero for Linux and Windows with the net embedded and attaches one archive per
-# system and CPU level to the release: the binary, the net file (.nnue) and README.txt
+# system and variant to the release: the binary, the net file (.nnue) and README.txt
 # (release/README.txt filled in).
 #
 # Net: for a net release (tag pzNNN) the net of that release, otherwise the one named in
 # siec.txt at the tagged commit; its SHA-256 is checked against siec.txt when the names match.
-# CPU levels: x86-64-v3 (AVX2, ~2015 and later, faster) and x86-64-v2 (older 64-bit CPUs).
+# Variants: modern = x86-64-v3 (AVX2, Intel 2013+ / AMD Ryzen, faster),
+#           compatible = x86-64-v2 (older 64-bit CPUs).
 #
 # Manual run for an existing release: Actions -> Release packages -> Run workflow (tag).
 name: Release packages
@@ -32,10 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, system: linux, cpu: x86-64-v3 }
-          - { os: ubuntu-latest, system: linux, cpu: x86-64-v2 }
-          - { os: windows-latest, system: windows, cpu: x86-64-v3 }
-          - { os: windows-latest, system: windows, cpu: x86-64-v2 }
+          - { os: ubuntu-latest, system: linux, wariant: modern, cpu: x86-64-v3 }
+          - { os: ubuntu-latest, system: linux, wariant: compatible, cpu: x86-64-v2 }
+          - { os: windows-latest, system: windows, wariant: modern, cpu: x86-64-v3 }
+          - { os: windows-latest, system: windows, wariant: compatible, cpu: x86-64-v2 }
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -83,12 +84,12 @@ jobs:
 
       - name: Package
         run: |
-          name=potatozero-$TAG-${{ matrix.system }}-${{ matrix.cpu }}
+          name=potatozero-$TAG-${{ matrix.system }}-${{ matrix.wariant }}
           mkdir "$name"
           cp "target/release/$EXE" "data/siec/$NET.nnue" "$name/"
           sed -e "s|@WERSJA@|$WERSJA|g" -e "s|@TAG@|$TAG|g" -e "s|@SIEC@|$NET|g" \
               -e "s|@SHA@|$NET_SHA|g" -e "s|@COMMIT@|$(git rev-parse --short HEAD)|g" \
-              -e "s|@SYSTEM@|${{ matrix.system }}|g" -e "s|@CPU@|${{ matrix.cpu }}|g" \
+              -e "s|@SYSTEM@|${{ matrix.system }}|g" -e "s|@WARIANT@|${{ matrix.wariant }}|g" -e "s|@CPU@|${{ matrix.cpu }}|g" \
               -e "s|@BENCH@|$BENCH|g" -e "s|@EXE@|$EXE|g" szablon/release/README.txt > "$name/README.txt"
           if [ "$RUNNER_OS" = Windows ]; then
             sed -i 's/$/\r/' "$name/README.txt"   # CRLF for Notepad
