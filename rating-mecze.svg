@@ -31,84 +31,111 @@
 <rect class="l" x="196" y="35" width="10" height="10" rx="2"/>
 <text class="os" x="211" y="44">Losses</text>
 <text class="podtytul" x="56" y="74">Frozenight 6.0.0 (CCRL 3362)</text>
-<text class="os" x="736" y="74" text-anchor="end">latest estimate 3440 ±35</text>
+<text class="os" x="736" y="74" text-anchor="end">latest estimate 3501 ±38</text>
 <line class="os-linia" x1="56" x2="736" y1="216.0" y2="216.0"/>
 <text class="os" x="48" y="220.0" text-anchor="end">0%</text>
 <line class="siatka" x1="56" x2="736" y1="151.0" y2="151.0"/>
 <text class="os" x="48" y="155.0" text-anchor="end">50%</text>
 <line class="siatka" x1="56" x2="736" y1="86.0" y2="86.0"/>
 <text class="os" x="48" y="90.0" text-anchor="end">100%</text>
-<text class="os" x="226.0" y="232" text-anchor="middle">12-17</text>
-<text class="os" x="226.0" y="246" text-anchor="middle">57%</text>
+<text class="os" x="169.3" y="232" text-anchor="middle">12-17</text>
+<text class="os" x="169.3" y="246" text-anchor="middle">57%</text>
 <g class="pkt"><title>2026-12-17 1d4cf74 (pz003): +39 =92 -19, score 56.7%, estimate 3409</title>
-<rect class="w" x="202.0" y="184.2" width="48.0" height="31.8"/>
-<text class="w-w" x="226.0" y="204.1" text-anchor="middle">39</text>
-<rect class="d" x="202.0" y="104.5" width="48.0" height="77.7"/>
-<text class="w-d" x="226.0" y="147.3" text-anchor="middle">92</text>
-<rect class="l" x="202.0" y="86.0" width="48.0" height="16.5"/>
-<text class="w-l" x="226.0" y="98.2" text-anchor="middle">19</text>
+<rect class="w" x="145.3" y="184.2" width="48.0" height="31.8"/>
+<text class="w-w" x="169.3" y="204.1" text-anchor="middle">39</text>
+<rect class="d" x="145.3" y="104.5" width="48.0" height="77.7"/>
+<text class="w-d" x="169.3" y="147.3" text-anchor="middle">92</text>
+<rect class="l" x="145.3" y="86.0" width="48.0" height="16.5"/>
+<text class="w-l" x="169.3" y="98.2" text-anchor="middle">19</text>
 </g>
-<text class="os" x="566.0" y="232" text-anchor="middle">12-17</text>
-<text class="os" x="566.0" y="246" text-anchor="middle">61%</text>
+<text class="os" x="396.0" y="232" text-anchor="middle">12-17</text>
+<text class="os" x="396.0" y="246" text-anchor="middle">61%</text>
 <g class="pkt"><title>2026-12-17 5b8170b (pz004): +48 =87 -15, score 61.0%, estimate 3440</title>
-<rect class="w" x="542.0" y="176.4" width="48.0" height="39.6"/>
-<text class="w-w" x="566.0" y="200.2" text-anchor="middle">48</text>
-<rect class="d" x="542.0" y="101.0" width="48.0" height="73.4"/>
-<text class="w-d" x="566.0" y="141.7" text-anchor="middle">87</text>
-<rect class="l" x="542.0" y="86.0" width="48.0" height="13.0"/>
+<rect class="w" x="372.0" y="176.4" width="48.0" height="39.6"/>
+<text class="w-w" x="396.0" y="200.2" text-anchor="middle">48</text>
+<rect class="d" x="372.0" y="101.0" width="48.0" height="73.4"/>
+<text class="w-d" x="396.0" y="141.7" text-anchor="middle">87</text>
+<rect class="l" x="372.0" y="86.0" width="48.0" height="13.0"/>
+</g>
+<text class="os" x="622.7" y="232" text-anchor="middle">12-17</text>
+<text class="os" x="622.7" y="246" text-anchor="middle">69%</text>
+<g class="pkt"><title>2026-12-17 384a7d4 (pz005): +62 =83 -5, score 69.0%, estimate 3501</title>
+<rect class="w" x="598.7" y="164.3" width="48.0" height="51.7"/>
+<text class="w-w" x="622.7" y="194.1" text-anchor="middle">62</text>
+<rect class="d" x="598.7" y="92.3" width="48.0" height="69.9"/>
+<text class="w-d" x="622.7" y="131.3" text-anchor="middle">83</text>
+<rect class="l" x="598.7" y="86.0" width="48.0" height="4.3"/>
 </g>
 <text class="podtytul" x="56" y="278">Stash 37.0 (CCRL 3419)</text>
-<text class="os" x="736" y="278" text-anchor="end">latest estimate 3445 ±38</text>
+<text class="os" x="736" y="278" text-anchor="end">latest estimate 3497 ±30</text>
 <line class="os-linia" x1="56" x2="736" y1="420.0" y2="420.0"/>
 <text class="os" x="48" y="424.0" text-anchor="end">0%</text>
 <line class="siatka" x1="56" x2="736" y1="355.0" y2="355.0"/>
 <text class="os" x="48" y="359.0" text-anchor="end">50%</text>
 <line class="siatka" x1="56" x2="736" y1="290.0" y2="290.0"/>
 <text class="os" x="48" y="294.0" text-anchor="end">100%</text>
-<text class="os" x="226.0" y="436" text-anchor="middle">12-17</text>
-<text class="os" x="226.0" y="450" text-anchor="middle">49%</text>
+<text class="os" x="169.3" y="436" text-anchor="middle">12-17</text>
+<text class="os" x="169.3" y="450" text-anchor="middle">49%</text>
 <g class="pkt"><title>2026-12-17 1d4cf74 (pz003): +30 =86 -34, score 48.7%, estimate 3410</title>
-<rect class="w" x="202.0" y="396.0" width="48.0" height="24.0"/>
-<text class="w-w" x="226.0" y="412.0" text-anchor="middle">30</text>
-<rect class="d" x="202.0" y="321.5" width="48.0" height="72.5"/>
-<text class="w-d" x="226.0" y="361.7" text-anchor="middle">86</text>
-<rect class="l" x="202.0" y="290.0" width="48.0" height="29.5"/>
-<text class="w-l" x="226.0" y="308.7" text-anchor="middle">34</text>
+<rect class="w" x="145.3" y="396.0" width="48.0" height="24.0"/>
+<text class="w-w" x="169.3" y="412.0" text-anchor="middle">30</text>
+<rect class="d" x="145.3" y="321.5" width="48.0" height="72.5"/>
+<text class="w-d" x="169.3" y="361.7" text-anchor="middle">86</text>
+<rect class="l" x="145.3" y="290.0" width="48.0" height="29.5"/>
+<text class="w-l" x="169.3" y="308.7" text-anchor="middle">34</text>
 </g>
-<text class="os" x="566.0" y="436" text-anchor="middle">12-17</text>
-<text class="os" x="566.0" y="450" text-anchor="middle">54%</text>
+<text class="os" x="396.0" y="436" text-anchor="middle">12-17</text>
+<text class="os" x="396.0" y="450" text-anchor="middle">54%</text>
 <g class="pkt"><title>2026-12-17 5b8170b (pz004): +35 =91 -24, score 53.7%, estimate 3445</title>
-<rect class="w" x="542.0" y="391.7" width="48.0" height="28.3"/>
-<text class="w-w" x="566.0" y="409.8" text-anchor="middle">35</text>
-<rect class="d" x="542.0" y="312.8" width="48.0" height="76.9"/>
-<text class="w-d" x="566.0" y="355.2" text-anchor="middle">91</text>
-<rect class="l" x="542.0" y="290.0" width="48.0" height="20.8"/>
-<text class="w-l" x="566.0" y="304.4" text-anchor="middle">24</text>
+<rect class="w" x="372.0" y="391.7" width="48.0" height="28.3"/>
+<text class="w-w" x="396.0" y="409.8" text-anchor="middle">35</text>
+<rect class="d" x="372.0" y="312.8" width="48.0" height="76.9"/>
+<text class="w-d" x="396.0" y="355.2" text-anchor="middle">91</text>
+<rect class="l" x="372.0" y="290.0" width="48.0" height="20.8"/>
+<text class="w-l" x="396.0" y="304.4" text-anchor="middle">24</text>
+</g>
+<text class="os" x="622.7" y="436" text-anchor="middle">12-17</text>
+<text class="os" x="622.7" y="450" text-anchor="middle">61%</text>
+<g class="pkt"><title>2026-12-17 384a7d4 (pz005): +46 =91 -13, score 61.0%, estimate 3497</title>
+<rect class="w" x="598.7" y="382.1" width="48.0" height="37.9"/>
+<text class="w-w" x="622.7" y="405.1" text-anchor="middle">46</text>
+<rect class="d" x="598.7" y="303.3" width="48.0" height="76.9"/>
+<text class="w-d" x="622.7" y="345.7" text-anchor="middle">91</text>
+<rect class="l" x="598.7" y="290.0" width="48.0" height="11.3"/>
 </g>
 <text class="podtytul" x="56" y="482">Carp 3.0.1 (CCRL 3526)</text>
-<text class="os" x="736" y="482" text-anchor="end">latest estimate 3408 ±36</text>
+<text class="os" x="736" y="482" text-anchor="end">latest estimate 3468 ±31</text>
 <line class="os-linia" x1="56" x2="736" y1="624.0" y2="624.0"/>
 <text class="os" x="48" y="628.0" text-anchor="end">0%</text>
 <line class="siatka" x1="56" x2="736" y1="559.0" y2="559.0"/>
 <text class="os" x="48" y="563.0" text-anchor="end">50%</text>
 <line class="siatka" x1="56" x2="736" y1="494.0" y2="494.0"/>
 <text class="os" x="48" y="498.0" text-anchor="end">100%</text>
-<text class="os" x="226.0" y="640" text-anchor="middle">12-17</text>
-<text class="os" x="226.0" y="654" text-anchor="middle">29%</text>
+<text class="os" x="169.3" y="640" text-anchor="middle">12-17</text>
+<text class="os" x="169.3" y="654" text-anchor="middle">29%</text>
 <g class="pkt"><title>2026-12-17 1d4cf74 (pz003): +3 =81 -66, score 29.0%, estimate 3370</title>
-<rect class="w" x="202.0" y="623.4" width="48.0" height="0.6"/>
-<rect class="d" x="202.0" y="553.2" width="48.0" height="68.2"/>
-<text class="w-d" x="226.0" y="591.3" text-anchor="middle">81</text>
-<rect class="l" x="202.0" y="494.0" width="48.0" height="57.2"/>
-<text class="w-l" x="226.0" y="526.6" text-anchor="middle">66</text>
+<rect class="w" x="145.3" y="623.4" width="48.0" height="0.6"/>
+<rect class="d" x="145.3" y="553.2" width="48.0" height="68.2"/>
+<text class="w-d" x="169.3" y="591.3" text-anchor="middle">81</text>
+<rect class="l" x="145.3" y="494.0" width="48.0" height="57.2"/>
+<text class="w-l" x="169.3" y="526.6" text-anchor="middle">66</text>
 </g>
-<text class="os" x="566.0" y="640" text-anchor="middle">12-17</text>
-<text class="os" x="566.0" y="654" text-anchor="middle">34%</text>
+<text class="os" x="396.0" y="640" text-anchor="middle">12-17</text>
+<text class="os" x="396.0" y="654" text-anchor="middle">34%</text>
 <g class="pkt"><title>2026-12-17 5b8170b (pz004): +13 =75 -62, score 33.7%, estimate 3408</title>
-<rect class="w" x="542.0" y="614.7" width="48.0" height="9.3"/>
-<rect class="d" x="542.0" y="549.7" width="48.0" height="63.0"/>
-<text class="w-d" x="566.0" y="585.2" text-anchor="middle">75</text>
-<rect class="l" x="542.0" y="494.0" width="48.0" height="53.7"/>
-<text class="w-l" x="566.0" y="524.9" text-anchor="middle">62</text>
+<rect class="w" x="372.0" y="614.7" width="48.0" height="9.3"/>
+<rect class="d" x="372.0" y="549.7" width="48.0" height="63.0"/>
+<text class="w-d" x="396.0" y="585.2" text-anchor="middle">75</text>
+<rect class="l" x="372.0" y="494.0" width="48.0" height="53.7"/>
+<text class="w-l" x="396.0" y="524.9" text-anchor="middle">62</text>
+</g>
+<text class="os" x="622.7" y="640" text-anchor="middle">12-17</text>
+<text class="os" x="622.7" y="654" text-anchor="middle">42%</text>
+<g class="pkt"><title>2026-12-17 384a7d4 (pz005): +14 =97 -39, score 41.7%, estimate 3468</title>
+<rect class="w" x="598.7" y="613.9" width="48.0" height="10.1"/>
+<rect class="d" x="598.7" y="529.8" width="48.0" height="82.1"/>
+<text class="w-d" x="622.7" y="574.8" text-anchor="middle">97</text>
+<rect class="l" x="598.7" y="494.0" width="48.0" height="33.8"/>
+<text class="w-l" x="622.7" y="514.9" text-anchor="middle">39</text>
 </g>
 </svg>
