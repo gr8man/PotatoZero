@@ -47,6 +47,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
+      # README template from the workflow's own commit: an older tag may predate it.
+      - uses: actions/checkout@v4
+        with:
+          path: szablon
+          sparse-checkout: release
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Net
@@ -84,7 +89,7 @@ jobs:
           sed -e "s|@WERSJA@|$WERSJA|g" -e "s|@TAG@|$TAG|g" -e "s|@SIEC@|$NET|g" \
               -e "s|@SHA@|$NET_SHA|g" -e "s|@COMMIT@|$(git rev-parse --short HEAD)|g" \
               -e "s|@SYSTEM@|${{ matrix.system }}|g" -e "s|@CPU@|${{ matrix.cpu }}|g" \
-              -e "s|@BENCH@|$BENCH|g" -e "s|@EXE@|$EXE|g" release/README.txt > "$name/README.txt"
+              -e "s|@BENCH@|$BENCH|g" -e "s|@EXE@|$EXE|g" szablon/release/README.txt > "$name/README.txt"
           if [ "$RUNNER_OS" = Windows ]; then
             sed -i 's/$/\r/' "$name/README.txt"   # CRLF for Notepad
             7z a -tzip "$name.zip" "$name" > /dev/null
