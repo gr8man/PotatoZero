@@ -1,0 +1,98 @@
+# Release packages: when a release is published (engine vX.Y.Z or net pzNNN), builds
+# PotatoZero for Linux and Windows with the net embedded and attaches one archive per
+# system and CPU level to the release: the binary, the net file (.nnue) and README.txt
+# (release/README.txt filled in).
+#
+# Net: for a net release (tag pzNNN) the net of that release, otherwise the one named in
+# siec.txt at the tagged commit; its SHA-256 is checked against siec.txt when the names match.
+# CPU levels: x86-64-v3 (AVX2, ~2015 and later, faster) and x86-64-v2 (older 64-bit CPUs).
+#
+# Manual run for an existing release: Actions -> Release packages -> Run workflow (tag).
+name: Release packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0 or pz005)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    if: github.repository == 'gr8man/PotatoZero'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, system: linux, cpu: x86-64-v3 }
+          - { os: ubuntu-latest, system: linux, cpu: x86-64-v2 }
+          - { os: windows-latest, system: windows, cpu: x86-64-v3 }
+          - { os: windows-latest, system: windows, cpu: x86-64-v2 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Net
+        run: |
+          read -r siec suma < <(grep -vE '^\s*(#|$)' siec.txt | head -n1)
+          if [[ $TAG == pz* ]]; then net=$TAG; else net=$siec; fi
+          mkdir -p data/siec
+          gh release download "$net" -R "$GITHUB_REPOSITORY" -p "$net.nnue" -D data/siec --clobber
+          sha=$(sha256sum "data/siec/$net.nnue" | cut -d' ' -f1)
+          if [ "$net" = "$siec" ] && [ "$sha" != "$suma" ]; then
+            echo "::error::SHA-256 of $net.nnue is $sha, siec.txt says $suma"; exit 1
+          fi
+          echo "NET=$net" >> "$GITHUB_ENV"
+          echo "NET_SHA=$sha" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          p=$PWD/data/siec/$NET.nnue
+          [ "$RUNNER_OS" = Windows ] && p=$(cygpath -w "$p")
+          POTATOZERO_EVALFILE=$p RUSTFLAGS="-C target-cpu=${{ matrix.cpu }}" \
+            cargo build --locked --release -p uci
+          exe=potatozero; [ "$RUNNER_OS" = Windows ] && exe=potatozero.exe
+          echo "EXE=$exe" >> "$GITHUB_ENV"
+          bench=$(./target/release/$exe bench 2>&1 | tail -n1)
+          echo "$bench"
+          echo "BENCH=${bench%% nodes*}" >> "$GITHUB_ENV"
+          wersja=$(echo uci | ./target/release/$exe | sed -n 's/^id name //p' | tr -d '\r')
+          echo "WERSJA=$wersja" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          name=potatozero-$TAG-${{ matrix.system }}-${{ matrix.cpu }}
+          mkdir "$name"
+          cp "target/release/$EXE" "data/siec/$NET.nnue" "$name/"
+          sed -e "s|@WERSJA@|$WERSJA|g" -e "s|@TAG@|$TAG|g" -e "s|@SIEC@|$NET|g" \
+              -e "s|@SHA@|$NET_SHA|g" -e "s|@COMMIT@|$(git rev-parse --short HEAD)|g" \
+              -e "s|@SYSTEM@|${{ matrix.system }}|g" -e "s|@CPU@|${{ matrix.cpu }}|g" \
+              -e "s|@BENCH@|$BENCH|g" -e "s|@EXE@|$EXE|g" release/README.txt > "$name/README.txt"
+          if [ "$RUNNER_OS" = Windows ]; then
+            sed -i 's/$/\r/' "$name/README.txt"   # CRLF for Notepad
+            7z a -tzip "$name.zip" "$name" > /dev/null
+            echo "ARCHIWUM=$name.zip" >> "$GITHUB_ENV"
+          else
+            tar czf "$name.tar.gz" "$name"
+            echo "ARCHIWUM=$name.tar.gz" >> "$GITHUB_ENV"
+          fi
+
+      - name: Upload
+        run: gh release upload "$TAG" "$ARCHIWUM" -R "$GITHUB_REPOSITORY" --clobber

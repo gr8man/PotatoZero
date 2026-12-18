@@ -2,6 +2,14 @@
 
 A UCI chess engine written in Rust, with an NNUE evaluation.
 
+## Download
+
+Every release (engine `vX.Y.Z` or net `pzNNN`) has ready packages for Linux (`.tar.gz`)
+and Windows (`.zip`), built by `.github/workflows/release.yml`: the engine with the net built
+in, the net as a separate `.nnue` file and a `README.txt`. Take `x86-64-v3` for CPUs with
+AVX2 (about 2015 and later) and `x86-64-v2` for older ones.
+See [Releases](https://github.com/gr8man/PotatoZero/releases).
+
 ## Build
 
 ```bash
