@@ -35,13 +35,14 @@
 <text class="os" x="56" y="80.0" text-anchor="end">85%</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
 <text class="os" x="56" y="38.0" text-anchor="end">86%</text>
-<polyline class="linia" points="370.8,163.4 388.6,163.4 589.6,172.6 627.3,136.9 681.3,50.4"/>
-<g class="pkt"><circle class="cel" cx="370.8" cy="163.4" r="10"/><circle class="kropka" cx="370.8" cy="163.4" r="4"/><text class="dymek" x="370.8" y="151.4" text-anchor="middle">82.92%</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 82.92%</title></g>
-<g class="pkt"><circle class="cel" cx="388.6" cy="163.4" r="10"/><circle class="kropka" cx="388.6" cy="163.4" r="4"/><text class="dymek" x="388.6" y="151.4" text-anchor="middle">82.92%</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 82.92%</title></g>
-<g class="pkt"><circle class="cel" cx="589.6" cy="172.6" r="10"/><circle class="kropka" cx="589.6" cy="172.6" r="4"/><text class="dymek" x="589.6" y="160.6" text-anchor="middle">82.7%</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 82.7%</title></g>
-<g class="pkt"><circle class="cel" cx="627.3" cy="136.9" r="10"/><circle class="kropka" cx="627.3" cy="136.9" r="4"/><text class="dymek" x="627.3" y="124.9" text-anchor="middle">83.55%</text><title>5b8170b (2026-12-17, pz004) Trainer: Cargo.lock for version 0.2.0: 83.55%</title></g>
-<g class="pkt"><circle class="cel" cx="681.3" cy="50.4" r="10"/><circle class="kropka" cx="681.3" cy="50.4" r="4"/><text class="dymek" x="681.3" y="38.4" text-anchor="end">85.61%</text><title>384a7d4 (2026-12-17, pz005) Net pz005: Pairwise SCReLU 768-&gt;1024x2-&gt;1 (PZNN v2): 85.61%</title></g>
-<text class="wartosc" x="691.3" y="54.4">85.61%</text>
+<polyline class="linia" points="268.5,163.4 280.4,163.4 414.4,172.6 439.6,136.9 475.5,50.4 631.2,50.4"/>
+<g class="pkt"><circle class="cel" cx="268.5" cy="163.4" r="10"/><circle class="kropka" cx="268.5" cy="163.4" r="4"/><text class="dymek" x="268.5" y="151.4" text-anchor="middle">82.92%</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 82.92%</title></g>
+<g class="pkt"><circle class="cel" cx="280.4" cy="163.4" r="10"/><circle class="kropka" cx="280.4" cy="163.4" r="4"/><text class="dymek" x="280.4" y="151.4" text-anchor="middle">82.92%</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 82.92%</title></g>
+<g class="pkt"><circle class="cel" cx="414.4" cy="172.6" r="10"/><circle class="kropka" cx="414.4" cy="172.6" r="4"/><text class="dymek" x="414.4" y="160.6" text-anchor="middle">82.7%</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 82.7%</title></g>
+<g class="pkt"><circle class="cel" cx="439.6" cy="136.9" r="10"/><circle class="kropka" cx="439.6" cy="136.9" r="4"/><text class="dymek" x="439.6" y="124.9" text-anchor="middle">83.55%</text><title>5b8170b (2026-12-17, pz004) Trainer: Cargo.lock for version 0.2.0: 83.55%</title></g>
+<g class="pkt"><circle class="cel" cx="475.5" cy="50.4" r="10"/><circle class="kropka" cx="475.5" cy="50.4" r="4"/><text class="dymek" x="475.5" y="38.4" text-anchor="middle">85.61%</text><title>384a7d4 (2026-12-17, pz005) Net pz005: Pairwise SCReLU 768-&gt;1024x2-&gt;1 (PZNN v2): 85.61%</title></g>
+<g class="pkt"><circle class="cel" cx="631.2" cy="50.4" r="10"/><circle class="kropka" cx="631.2" cy="50.4" r="4"/><text class="dymek" x="631.2" y="38.4" text-anchor="middle">85.61%</text><title>acf61cc (2026-12-18, pz005) Release packages: name the variants modern and compatible: 85.61%</title></g>
+<text class="wartosc" x="641.2" y="54.4">85.61%</text>
 <text class="tytul" x="64" y="246">Rating on the Lichess puzzle scale</text>
 <line class="siatka" x1="64" x2="688" y1="432.0" y2="432.0"/>
 <text class="os" x="56" y="436.0" text-anchor="end">2725</text>
@@ -51,21 +52,25 @@
 <text class="os" x="56" y="324.0" text-anchor="end">2775</text>
 <line class="siatka" x1="64" x2="688" y1="264.0" y2="264.0"/>
 <text class="os" x="56" y="268.0" text-anchor="end">2800</text>
-<polyline class="linia" points="370.8,380.5 388.6,380.5 589.6,389.4 627.3,353.6 681.3,264.0"/>
-<g class="pkt"><circle class="cel" cx="370.8" cy="380.5" r="10"/><circle class="kropka" cx="370.8" cy="380.5" r="4"/><text class="dymek" x="370.8" y="368.5" text-anchor="middle">2748</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 2748</title></g>
-<g class="pkt"><circle class="cel" cx="388.6" cy="380.5" r="10"/><circle class="kropka" cx="388.6" cy="380.5" r="4"/><text class="dymek" x="388.6" y="368.5" text-anchor="middle">2748</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 2748</title></g>
-<g class="pkt"><circle class="cel" cx="589.6" cy="389.4" r="10"/><circle class="kropka" cx="589.6" cy="389.4" r="4"/><text class="dymek" x="589.6" y="377.4" text-anchor="middle">2744</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 2744</title></g>
-<g class="pkt"><circle class="cel" cx="627.3" cy="353.6" r="10"/><circle class="kropka" cx="627.3" cy="353.6" r="4"/><text class="dymek" x="627.3" y="341.6" text-anchor="middle">2760</text><title>5b8170b (2026-12-17, pz004) Trainer: Cargo.lock for version 0.2.0: 2760</title></g>
-<g class="pkt"><circle class="cel" cx="681.3" cy="264.0" r="10"/><circle class="kropka" cx="681.3" cy="264.0" r="4"/><text class="dymek" x="681.3" y="252.0" text-anchor="end">2800</text><title>384a7d4 (2026-12-17, pz005) Net pz005: Pairwise SCReLU 768-&gt;1024x2-&gt;1 (PZNN v2): 2800</title></g>
-<text class="wartosc" x="691.3" y="268.0">2800</text>
+<polyline class="linia" points="268.5,380.5 280.4,380.5 414.4,389.4 439.6,353.6 475.5,264.0 631.2,264.0"/>
+<g class="pkt"><circle class="cel" cx="268.5" cy="380.5" r="10"/><circle class="kropka" cx="268.5" cy="380.5" r="4"/><text class="dymek" x="268.5" y="368.5" text-anchor="middle">2748</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 2748</title></g>
+<g class="pkt"><circle class="cel" cx="280.4" cy="380.5" r="10"/><circle class="kropka" cx="280.4" cy="380.5" r="4"/><text class="dymek" x="280.4" y="368.5" text-anchor="middle">2748</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 2748</title></g>
+<g class="pkt"><circle class="cel" cx="414.4" cy="389.4" r="10"/><circle class="kropka" cx="414.4" cy="389.4" r="4"/><text class="dymek" x="414.4" y="377.4" text-anchor="middle">2744</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 2744</title></g>
+<g class="pkt"><circle class="cel" cx="439.6" cy="353.6" r="10"/><circle class="kropka" cx="439.6" cy="353.6" r="4"/><text class="dymek" x="439.6" y="341.6" text-anchor="middle">2760</text><title>5b8170b (2026-12-17, pz004) Trainer: Cargo.lock for version 0.2.0: 2760</title></g>
+<g class="pkt"><circle class="cel" cx="475.5" cy="264.0" r="10"/><circle class="kropka" cx="475.5" cy="264.0" r="4"/><text class="dymek" x="475.5" y="252.0" text-anchor="middle">2800</text><title>384a7d4 (2026-12-17, pz005) Net pz005: Pairwise SCReLU 768-&gt;1024x2-&gt;1 (PZNN v2): 2800</title></g>
+<g class="pkt"><circle class="cel" cx="631.2" cy="264.0" r="10"/><circle class="kropka" cx="631.2" cy="264.0" r="4"/><text class="dymek" x="631.2" y="252.0" text-anchor="middle">2800</text><title>acf61cc (2026-12-18, pz005) Release packages: name the variants modern and compatible: 2800</title></g>
+<text class="wartosc" x="641.2" y="268.0">2800</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <line class="siatka" x1="64.0" x2="64.0" y1="432" y2="436"/>
 <text class="os" x="64.0" y="454" text-anchor="start">2026-12-16</text>
-<line class="siatka" x1="376.0" x2="376.0" y1="202" y2="206"/>
-<line class="siatka" x1="376.0" x2="376.0" y1="432" y2="436"/>
-<text class="os" x="376.0" y="454" text-anchor="middle">2026-12-17</text>
+<line class="siatka" x1="272.0" x2="272.0" y1="202" y2="206"/>
+<line class="siatka" x1="272.0" x2="272.0" y1="432" y2="436"/>
+<text class="os" x="272.0" y="454" text-anchor="middle">2026-12-17</text>
+<line class="siatka" x1="480.0" x2="480.0" y1="202" y2="206"/>
+<line class="siatka" x1="480.0" x2="480.0" y1="432" y2="436"/>
+<text class="os" x="480.0" y="454" text-anchor="middle">2026-12-18</text>
 <line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
 <line class="siatka" x1="688.0" x2="688.0" y1="432" y2="436"/>
-<text class="os" x="688.0" y="454" text-anchor="end">2026-12-18</text>
-<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit 384a7d4 (pz005): 25,682 solved</text>
+<text class="os" x="688.0" y="454" text-anchor="end">2026-12-19</text>
+<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit acf61cc (pz005): 25,682 solved</text>
 </svg>
