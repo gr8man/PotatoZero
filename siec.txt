@@ -1,3 +1,4 @@
 # Domyślna sieć NNUE do budowania silnika: nazwa (= tag release na GitHubie
 # i plik <nazwa>.nnue w nim) i SHA-256. Pobiera ją scripts/pobierz_siec.sh.
-pz005 7c745e3c63479b2206604d046e5dd6f9449e7c53e6bdfefda0cfab8a54beac36
+# Linia 1 = sieć aktualna; linia 2 (opcjonalna) = poprzednia sieć (np. dla datagenu z --przeciwnik).
+pz018 e9dd6acd95d48e714b5ba09ab6418d0cd35f485cecd64512b5d45d85dc6966e0

@@ -2514,12 +2514,23 @@ pub mod simd {
         #[repr(C, align(32))]
         struct Align32<T>(T);
 
+        // SysV calling convention on every OS (declared `extern "sysv64"` below); `.type`/`.size`
+        // exist only in ELF, so they are left out on Windows (COFF).
+        #[cfg(not(windows))]
+        macro_rules! elf_only {
+            ($($s:literal),*) => { concat!($($s),*) };
+        }
+        #[cfg(windows)]
+        macro_rules! elf_only {
+            ($($s:literal),*) => {
+                ""
+            };
+        }
+
         std::arch::global_asm!(
+            ".text\n.p2align 4\n.globl __pznn_v3_l1_block8_asm\n",
+            elf_only!(".type __pznn_v3_l1_block8_asm, @function\n"),
             r#"
-.text
-.p2align 4
-.globl __pznn_v3_l1_block8_asm
-.type __pznn_v3_l1_block8_asm, @function
 __pznn_v3_l1_block8_asm:
     vpxor ymm0, ymm0, ymm0
     vpxor ymm1, ymm1, ymm1
@@ -2606,11 +2617,11 @@ __pznn_v3_l1_block8_asm:
     vmovdqu [r9 + 224], ymm7
     vzeroupper
     ret
-.size __pznn_v3_l1_block8_asm, .-__pznn_v3_l1_block8_asm
-"#
+"#,
+            elf_only!(".size __pznn_v3_l1_block8_asm, .-__pznn_v3_l1_block8_asm\n"),
         );
 
-        unsafe extern "C" {
+        unsafe extern "sysv64" {
             fn __pznn_v3_l1_block8_asm(
                 pp0: *const i16,
                 pp1: *const i16,
