@@ -10,6 +10,7 @@ pub mod search;
 pub mod syzygy;
 pub mod time;
 pub mod tt;
+pub mod tune;
 pub mod zadania;
 
 use std::time::{Duration, Instant};

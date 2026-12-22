@@ -118,6 +118,9 @@ impl Position {
                         "{ch}: król nie stoi na swojej linii"
                     )));
                 }
+                if king.file() == 0 || king.file() == 7 {
+                    return Err(FenError::Castling(format!("{ch}: król na skraju planszy")));
+                }
                 let rook_bb = pos.pieces_ct(c, PieceType::Rook) & crate::attacks::rank_bb(back);
                 let rook = match ch.to_ascii_lowercase() {
                     'k' => Squares(rook_bb).filter(|s| s.file() > king.file()).last(),

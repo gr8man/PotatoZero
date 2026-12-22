@@ -139,6 +139,12 @@ pub struct Session {
     stop: Arc<AtomicBool>,
     searcher: Option<Searcher>,
     thread: Option<JoinHandle<Searcher>>,
+    /// Tunable search constants (`T_*` options, SPSA).
+    tune: engine::tune::Tune,
+    /// Search parameters stored with the current net (`nnue::params`).
+    net_params: Vec<(String, i32)>,
+    /// Options set with `setoption` (lowercase): net parameters do not override them.
+    explicit: std::collections::HashSet<String>,
 }
 
 impl std::fmt::Debug for Session {
@@ -163,6 +169,9 @@ impl Session {
             stop,
             searcher: Some(searcher),
             thread: None,
+            tune: engine::tune::Tune::default(),
+            net_params: nnue::params::embedded(),
+            explicit: std::collections::HashSet::new(),
         }
     }
 
@@ -196,6 +205,43 @@ impl Session {
         self.searcher.as_mut().expect("searcher obecny po wait()")
     }
 
+    fn features(&self) -> engine::search::Features {
+        let mut f = engine::search::Features {
+            fix_pv_history_pruning: self.options.check("FixPvHistory"),
+            fix_excluded_pruning: self.options.check("FixExcludedPruning"),
+            fix_improving_after_check: self.options.check("FixImproving"),
+            fix_singular_single_legal: self.options.check("FixSingular"),
+            fix_corrhist_tb_guard: self.options.check("FixCorrHist"),
+            fix_first_iteration_abort: self.options.check("FixFirstIteration"),
+            fix_eval_cache: self.options.check("FixEvalCache"),
+            margin_pct: self.options.spin("PruneScale") as i32,
+            tune: self.tune,
+            ..engine::search::Features::default()
+        };
+        for name in self.options.string("Ablate").split(',').map(str::trim) {
+            match name.to_ascii_lowercase().as_str() {
+                "nmp" => f.nmp = false,
+                "rfp" => f.rfp = false,
+                "futility" => f.futility = false,
+                "razoring" => f.razoring = false,
+                "probcut" => f.probcut = false,
+                "singular" => f.singular = false,
+                "lmp" => f.lmp = false,
+                "lmr" => f.lmr = false,
+                "histprune" => f.history_pruning = false,
+                "see" => f.see_pruning = false,
+                "qsee" => f.qsearch_see = false,
+                "iir" => f.iir = false,
+                "corrhist" => f.corrhist = false,
+                _ => {}
+            }
+        }
+        engine::tune::apply_net_params(&mut f, &self.net_params, |n| {
+            self.explicit.contains(&n.to_ascii_lowercase())
+        });
+        f
+    }
+
     /// Obsługuje jedną linię wejścia. Błędy wejścia są zgłaszane jako `info string`,
     /// nigdy przez panikę.
     pub fn handle(&mut self, line: &str) -> Flow {
@@ -211,6 +257,12 @@ impl Session {
                 for l in options::uci_lines() {
                     text.push_str(&l);
                     text.push('\n');
+                }
+                for p in engine::tune::PARAMS {
+                    text.push_str(&format!(
+                        "option name {} type spin default {} min {} max {}\n",
+                        p.name, p.default, p.min, p.max
+                    ));
                 }
                 text.push_str("uciok");
                 self.say(format_args!("{text}"));
@@ -274,6 +326,21 @@ impl Session {
                 "info string błąd: składnia setoption name <nazwa> [value <wartość>]"
             ));
         };
+        if let Some(p) = engine::tune::PARAMS
+            .iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+        {
+            return match value.and_then(|v| v.trim().parse::<i32>().ok()) {
+                Some(v) if (p.min..=p.max).contains(&v) => {
+                    self.tune.set(p.name, v);
+                    self.explicit.insert(p.name.to_ascii_lowercase());
+                }
+                _ => self.say(format_args!(
+                    "info string błąd: {} wymaga liczby z zakresu {}..={}",
+                    p.name, p.min, p.max
+                )),
+            };
+        }
         let prev_hash = if name.eq_ignore_ascii_case("Hash") {
             Some(self.options.spin("Hash"))
         } else {
@@ -288,6 +355,7 @@ impl Session {
             Ok(a) => a,
             Err(e) => return self.say(format_args!("info string błąd: {e}")),
         };
+        self.explicit.insert(applied.name.to_ascii_lowercase());
         match applied.name {
             "UCI_Chess960" => self.pos.chess960 = self.options.check("UCI_Chess960"),
             "Hash" => {
@@ -312,17 +380,29 @@ impl Session {
             "EvalFile" => {
                 let path = self.options.string("EvalFile").to_string();
                 let net = if path.is_empty() || path == "<embedded>" {
-                    Ok(engine::search::default_network())
+                    Ok((engine::search::default_network(), nnue::params::embedded()))
                 } else {
-                    nnue::Network::load(std::path::Path::new(&path)).map(|n| Some(Arc::new(n)))
+                    let p = std::path::Path::new(&path);
+                    nnue::Network::load(p)
+                        .and_then(|n| Ok((Some(Arc::new(n)), nnue::params::load(p)?)))
                 };
                 match net {
-                    Ok(net) => {
-                        let msg = net
+                    Ok((net, params)) => {
+                        let mut msg = net
                             .as_ref()
                             .map_or("brak sieci, ocena zastępcza".to_string(), |n| {
                                 format!("{n:?}")
                             });
+                        if !params.is_empty() {
+                            let mut probe = engine::search::Features::default();
+                            let bad =
+                                engine::tune::apply_net_params(&mut probe, &params, |_| false);
+                            msg.push_str(&format!(", parametry z sieci: {}", params.len()));
+                            if !bad.is_empty() {
+                                msg.push_str(&format!(" (pominięte: {})", bad.join(" ")));
+                            }
+                        }
+                        self.net_params = params;
                         self.searcher().set_network(net);
                         self.tt.clear();
                         self.say(format_args!("info string EvalFile: {msg}"));
@@ -354,6 +434,7 @@ impl Session {
             .take()
             .expect("searcher obecny po stop_and_wait()");
         searcher.move_overhead = self.options.spin("Move Overhead").max(0) as u64;
+        searcher.set_features(self.features());
         self.stop.store(false, Ordering::Relaxed);
         let mut pos = self.pos.clone();
         let out = Arc::clone(&self.out);
@@ -501,7 +582,112 @@ mod tests {
         ] {
             assert!(!out.contains(removed), "usunięta opcja {removed} w uci");
         }
+        for name in [
+            "FixPvHistory",
+            "FixExcludedPruning",
+            "FixImproving",
+            "FixSingular",
+            "FixCorrHist",
+            "FixFirstIteration",
+            "FixEvalCache",
+        ] {
+            assert!(
+                out.contains(&format!("option name {name} type check default false")),
+                "brak opcji {name} w uci: {out}"
+            );
+        }
         assert!(out.trim_end().ends_with("uciok"));
+    }
+
+    #[test]
+    fn fix_feature_options_map_to_session_features() {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        let f = s.features();
+        assert!(!f.fix_pv_history_pruning);
+        assert!(!f.fix_excluded_pruning);
+        assert!(!f.fix_improving_after_check);
+        assert!(!f.fix_singular_single_legal);
+        assert!(!f.fix_corrhist_tb_guard);
+        assert!(!f.fix_first_iteration_abort);
+        assert!(!f.fix_eval_cache);
+
+        assert_eq!(
+            s.handle("setoption name FixPvHistory value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_pv_history_pruning);
+        assert_eq!(
+            s.handle("setoption name FixExcludedPruning value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_excluded_pruning);
+        assert_eq!(
+            s.handle("setoption name FixImproving value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_improving_after_check);
+        assert_eq!(
+            s.handle("setoption name FixSingular value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_singular_single_legal);
+        assert_eq!(
+            s.handle("setoption name FixCorrHist value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_corrhist_tb_guard);
+        assert_eq!(
+            s.handle("setoption name FixFirstIteration value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_first_iteration_abort);
+        assert_eq!(
+            s.handle("setoption name FixEvalCache value true"),
+            Flow::Continue
+        );
+        assert!(s.features().fix_eval_cache);
+        assert!(s.features().nmp && s.features().corrhist);
+        assert_eq!(
+            s.handle("setoption name Ablate value nmp, CorrHist"),
+            Flow::Continue
+        );
+        assert!(!s.features().nmp && !s.features().corrhist && s.features().rfp);
+        assert_eq!(s.handle("setoption name Ablate value"), Flow::Continue);
+        assert!(s.features().nmp && s.features().corrhist);
+        assert_eq!(s.features().margin_pct, 100);
+        assert_eq!(
+            s.handle("setoption name PruneScale value 116"),
+            Flow::Continue
+        );
+        assert_eq!(s.features().margin_pct, 116);
+        assert_eq!(
+            s.handle("setoption name T_RazorMul value 300"),
+            Flow::Continue
+        );
+        assert_eq!(s.features().tune.razor_mul, 300);
+
+        // `go` przenosi mapowanie opcji do Searchera.
+        assert_eq!(s.handle("position startpos"), Flow::Continue);
+        assert_eq!(s.handle("go depth 1"), Flow::Continue);
+        s.wait();
+        let searcher = s.searcher.as_ref().expect("searcher po wait()");
+        assert_eq!(searcher.features(), s.features());
+        assert!(searcher.features().fix_first_iteration_abort);
+        assert!(searcher.features().fix_eval_cache);
+
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(!out.contains("nieznana opcja"), "{out}");
+        assert!(!out.contains("błąd"), "{out}");
+        assert!(out.lines().last().unwrap_or("").starts_with("bestmove "));
+    }
+
+    #[test]
+    fn tune_option_out_of_range_is_rejected() {
+        let (out, _) = run(&["setoption name T_RazorMul value 99999"]);
+        assert!(out.contains("T_RazorMul wymaga liczby"), "{out}");
+        let (out, _) = run(&["uci"]);
+        assert!(out.contains("option name T_RazorMul type spin default 250 min 100 max 500"));
     }
 
     #[test]
@@ -725,6 +911,52 @@ mod tests {
         assert!(
             out.lines().last().unwrap().starts_with("bestmove "),
             "{out}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn evalfile_loads_v3_network_and_searches() {
+        let dir =
+            std::env::temp_dir().join(format!("potatozero_evalfile_v3_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pznn_v3.nnue");
+        let net = nnue::random_network_v3(16, 42);
+        std::fs::write(&path, net.to_bytes()).unwrap();
+
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        assert_eq!(
+            s.handle(&format!("setoption name EvalFile value {}", path.display())),
+            Flow::Continue
+        );
+        assert_eq!(s.options.string("EvalFile"), path.to_str().unwrap());
+        let active = Arc::clone(
+            s.searcher
+                .as_ref()
+                .unwrap()
+                .network()
+                .expect("sieć v3 po EvalFile"),
+        );
+        assert_eq!(active.hidden, 16);
+        assert!(active.v3.is_some());
+        assert!(format!("{active:?}").contains("v3"));
+
+        assert_eq!(s.handle("isready"), Flow::Continue);
+        assert_eq!(s.handle("position startpos"), Flow::Continue);
+        assert_eq!(s.handle("go depth 1"), Flow::Continue);
+        s.wait();
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("Network(v3 8x768"), "{out}");
+        assert!(out.contains("readyok"), "{out}");
+        assert!(!out.contains("błąd"), "{out}");
+        let best = out
+            .lines()
+            .find_map(|l| l.strip_prefix("bestmove "))
+            .expect("brak bestmove po go depth 1");
+        assert!(
+            Position::startpos().parse_uci_move(best).is_some(),
+            "nielegalny bestmove {best}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

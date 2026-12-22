@@ -15,14 +15,16 @@ use crate::movepick::{ContCtx, Histories, MAX_HISTORY, MoveBuf, MovePicker, cont
 use crate::score::{DRAW, INF, MAX_PLY, TB_WIN_IN_MAX_PLY, is_mate, mate_in, mated_in};
 use crate::time::{Limits, TimeManager};
 use crate::tt::{Bound, Tt, score_from_tt, score_to_tt};
+use crate::tune::pct;
 use nnue::{AccStack, Network};
 
 const MAX_PLY_U: usize = MAX_PLY as usize;
 /// Najwięcej podwójnych rozszerzeń singularnych na jednym wariancie.
 const DOUBLE_EXT_MAX: u8 = 6;
 
-/// Przełączniki heurystyk przeszukiwania. Domyślnie wszystkie włączone (zachowanie
-/// standardowego silnika); wyłączanie służy do eksperymentów i testów A/B.
+/// Przełączniki heurystyk przeszukiwania. Domyślnie wszystkie heurystyki włączone
+/// (zachowanie standardowego silnika), a eksperymentalne poprawki z audytu wyłączone;
+/// służą do eksperymentów i testów A/B.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Features {
     /// Okna aspiracyjne wokół wyniku poprzedniej iteracji.
@@ -53,6 +55,29 @@ pub struct Features {
     pub history_pruning: bool,
     /// SEE pruning w quiescence (pomijanie bić tracących materiał).
     pub qsearch_see: bool,
+    /// Correction history: static eval corrected by learned pawn-structure errors.
+    pub corrhist: bool,
+    /// Eksperymentalna poprawka z audytu: nie przycinaj po historii w węzłach PV.
+    pub fix_pv_history_pruning: bool,
+    /// Eksperymentalna poprawka z audytu: strażnik `excluded` w LMP/historii/futility/SEE.
+    pub fix_excluded_pruning: bool,
+    /// Eksperymentalna poprawka z audytu: `improving` po szachu nie używa `-INF`.
+    pub fix_improving_after_check: bool,
+    /// Eksperymentalna poprawka z audytu: singular nie rozszerza przy jedynym legalnym ruchu.
+    pub fix_singular_single_legal: bool,
+    /// Eksperymentalna poprawka z audytu: nie aktualizuj CorrHist przy wynikach TB.
+    pub fix_corrhist_tb_guard: bool,
+    /// Eksperymentalna poprawka z audytu: pozwól na przerwanie pierwszej iteracji.
+    pub fix_first_iteration_abort: bool,
+    /// Eksperymentalne optymalizacje pamięci podręcznej oceny.
+    pub fix_eval_cache: bool,
+    /// Eval-based pruning margins (razoring, RFP, futility, probcut) in percent of the tuned values;
+    /// 100 = as tuned. A net whose search drifts further from its static eval needs wider
+    /// margins: `potatozero kalibruj` measures the factor (SEE thresholds are material, not
+    /// eval, and stay as they are).
+    pub margin_pct: i32,
+    /// Tunable search constants (SPSA); defaults = the tuned values.
+    pub tune: crate::tune::Tune,
 }
 
 impl Default for Features {
@@ -72,6 +97,28 @@ impl Default for Features {
             probcut: true,
             history_pruning: true,
             qsearch_see: true,
+            corrhist: true,
+            fix_pv_history_pruning: false,
+            fix_excluded_pruning: false,
+            fix_improving_after_check: false,
+            fix_singular_single_legal: false,
+            fix_corrhist_tb_guard: false,
+            fix_first_iteration_abort: false,
+            fix_eval_cache: false,
+            margin_pct: 100,
+            tune: crate::tune::Tune::default(),
+        }
+    }
+}
+
+impl Features {
+    /// `x` scaled by [`Features::margin_pct`] (rounded toward zero).
+    #[inline]
+    fn margin(&self, x: i32) -> i32 {
+        if self.margin_pct == 100 {
+            x
+        } else {
+            x * self.margin_pct / 100
         }
     }
 }
@@ -146,7 +193,7 @@ pub struct Searcher {
     seldepth: i32,
     tm: Option<TimeManager>,
     node_limit: u64,
-    /// Przerwanie dozwolone dopiero po ukończonej głębokości 1 (zawsze jest legalny ruch).
+    /// Przerwanie dozwolone od początku (wynik ma już legalny ruch z korzenia).
     can_abort: bool,
     aborted: bool,
     pub move_overhead: u64,
@@ -158,12 +205,16 @@ pub struct Searcher {
     nmp_min_ply: usize,
     /// Ruch wykluczony na danym ply (przeszukanie singularne), `Move::NONE` gdy brak.
     excluded: [Move; MAX_PLY_U + 4],
+    /// Weryfikacja singularna: po wykluczeniu ruchu z TT nie został żaden inny legalny ruch.
+    excluded_no_alt: [bool; MAX_PLY_U + 4],
     /// Liczba podwójnych rozszerzeń singularnych na wariancie prowadzącym do ply.
     dext: [u8; MAX_PLY_U + 4],
     /// Węzły zużyte na każdy ruch w korzeniu `[z][na]` (do zarządzania czasem).
     root_effort: Box<[[u64; 64]; 64]>,
     /// Ocena statyczna na danym ply (`-INF` przy szachu).
     evals: [i32; MAX_PLY_U + 4],
+    /// Pamięć podręczna surowej oceny statycznej na danym ply `(klucz, ocena)`.
+    eval_cache: [Option<(u64, i32)>; MAX_PLY_U + 4],
     /// Bazowe redukcje LMR `[głębokość][numer ruchu]`.
     lmr: Box<[[i32; 64]; 64]>,
     /// Sieć NNUE; bez niej ocena zastępcza z `eval.rs`.
@@ -201,10 +252,12 @@ impl Searcher {
             cont_keys: [ContCtx::NONE_KEY; MAX_PLY_U + 4],
             nmp_min_ply: 0,
             excluded: [Move::NONE; MAX_PLY_U + 4],
+            excluded_no_alt: [false; MAX_PLY_U + 4],
             dext: [0; MAX_PLY_U + 4],
             root_effort: Box::new([[0; 64]; 64]),
             evals: [-INF; MAX_PLY_U + 4],
-            lmr: lmr_table(),
+            eval_cache: [None; MAX_PLY_U + 4],
+            lmr: lmr_table(75, 225),
             acc: AccStack::new(1, MAX_PLY_U + 2),
             net: None,
             move_bufs: vec![MoveBuf::new(); MAX_PLY_U + 2],
@@ -221,17 +274,30 @@ impl Searcher {
 
     /// Ustawia przełączniki heurystyk.
     pub fn set_features(&mut self, features: Features) {
+        let t = &features.tune;
+        if (t.lmr_base, t.lmr_div) != (self.features.tune.lmr_base, self.features.tune.lmr_div) {
+            self.lmr = lmr_table(t.lmr_base, t.lmr_div);
+        }
         self.features = features;
     }
 
     /// Ustawia sieć (`None` = ocena zastępcza).
     pub fn set_network(&mut self, net: Option<Arc<Network>>) {
+        let changed = match (&self.net, &net) {
+            (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
         let hidden = net.as_ref().map_or(1, |n| n.hidden);
         if self.acc.hidden() != hidden {
             self.acc = AccStack::new(hidden, MAX_PLY_U + 2);
         } else {
             self.acc.invalidate_cache();
         }
+        if changed {
+            self.hist.clear();
+        }
+        self.eval_cache.fill(None);
         self.net = net;
     }
 
@@ -240,6 +306,8 @@ impl Searcher {
     }
 
     /// Ocena statyczna z perspektywy strony na ruchu (dolicza leniwy akumulator na `ply`).
+    /// NNUE output is used unscaled: material/rule50 scaling (`eval::scale_eval`) shrank
+    /// endgame evals up to ~25× and cost strength (pz009-40 vs pz006, 2026-12-19).
     #[inline]
     fn eval(&mut self, pos: &Position, ply: usize) -> i32 {
         match &self.net {
@@ -248,6 +316,22 @@ impl Searcher {
                 .evaluate(ply, pos.side_to_move(), net)
                 .clamp(-TB_WIN_IN_MAX_PLY + 1, TB_WIN_IN_MAX_PLY - 1),
             None => evaluate(pos),
+        }
+    }
+
+    #[inline]
+    fn raw_eval_cached(&mut self, pos: &Position, ply: usize) -> i32 {
+        if self.features.fix_eval_cache {
+            if let Some((k, v)) = self.eval_cache[ply]
+                && k == pos.key()
+            {
+                return v;
+            }
+            let v = self.eval(pos, ply);
+            self.eval_cache[ply] = Some((pos.key(), v));
+            v
+        } else {
+            self.eval(pos, ply)
         }
     }
 
@@ -280,6 +364,9 @@ impl Searcher {
     /// Ocena statyczna po korekcie z historii korekty (bez wyników matowych).
     #[inline]
     fn corrected(&self, pos: &Position, raw: i32) -> i32 {
+        if !self.features.corrhist {
+            return raw;
+        }
         (raw + self.hist.corr.correction(pos)).clamp(-TB_WIN_IN_MAX_PLY + 1, TB_WIN_IN_MAX_PLY - 1)
     }
 
@@ -291,6 +378,7 @@ impl Searcher {
         self.hist.clear();
         self.tt.clear();
         self.pv.clear_all();
+        self.eval_cache.fill(None);
     }
 
     /// Główna pętla iteracyjnego pogłębiania.
@@ -304,12 +392,13 @@ impl Searcher {
         self.pv.clear_all();
         self.nodes = 0;
         self.node_limit = limits.nodes.unwrap_or(u64::MAX);
-        self.can_abort = false;
+        self.can_abort = self.features.fix_first_iteration_abort;
         self.aborted = false;
         self.nmp_min_ply = 0;
         for row in self.root_effort.iter_mut() {
             row.fill(0);
         }
+        self.eval_cache.fill(None);
         self.tt.new_search();
         if let Some(net) = &self.net {
             self.acc.refresh(0, pos, net);
@@ -418,7 +507,7 @@ impl Searcher {
         if depth < 4 || prev.abs() >= TB_WIN_IN_MAX_PLY {
             return self.negamax(pos, depth, -INF, INF, 0, false);
         }
-        let mut delta = 25;
+        let mut delta = self.features.tune.asp_delta;
         let mut alpha = (prev - delta).max(-INF);
         let mut beta = (prev + delta).min(INF);
         loop {
@@ -473,6 +562,7 @@ impl Searcher {
         cut_node: bool,
     ) -> i32 {
         let pv_node = beta - alpha > 1;
+        let t = self.features.tune;
         // Przeszukanie singularne: węzeł bez ruchu `excluded` (ten sam ply co rodzic).
         let excluded = self.excluded[ply];
         let root = ply == 0;
@@ -502,6 +592,13 @@ impl Searcher {
                 return DRAW;
             }
             if ply >= MAX_PLY_U - 1 {
+                if self.features.fix_eval_cache && !in_check {
+                    let key = pos.key();
+                    if let Some(e) = self.tt.probe(key) {
+                        return e.eval;
+                    }
+                    return self.raw_eval_cached(pos, ply);
+                }
                 return if in_check { DRAW } else { self.eval(pos, ply) };
             }
             // Przycinanie odległości do mata.
@@ -536,7 +633,7 @@ impl Searcher {
         let raw_eval = if in_check {
             -INF
         } else {
-            tt_entry.map_or_else(|| self.eval(pos, ply), |e| e.eval)
+            tt_entry.map_or_else(|| self.raw_eval_cached(pos, ply), |e| e.eval)
         };
         let static_eval = if in_check {
             -INF
@@ -546,7 +643,10 @@ impl Searcher {
 
         self.evals[ply] = static_eval;
         // Ocena rośnie względem własnego poprzedniego ruchu (2 ply wcześniej).
-        let improving = !in_check && ply >= 2 && static_eval > self.evals[ply - 2];
+        let improving = !in_check
+            && ply >= 2
+            && (!self.features.fix_improving_after_check || self.evals[ply - 2] != -INF)
+            && static_eval > self.evals[ply - 2];
 
         // IIR: bez ruchu z TT węzeł na dużej głębokości liczymy płycej (kolejna iteracja
         // i tak go odwiedzi, już z ruchem z TT).
@@ -561,7 +661,11 @@ impl Searcher {
             && self.features.razoring
             && depth <= 3
             && alpha.abs() < TB_WIN_IN_MAX_PLY
-            && static_eval + 250 * depth <= alpha
+            && static_eval
+                + self
+                    .features
+                    .margin(pct(t.razor_mul * depth, t.scale_razor))
+                <= alpha
         {
             let v = self.qsearch(pos, alpha, alpha + 1, ply);
             if self.aborted {
@@ -579,7 +683,12 @@ impl Searcher {
             && self.features.rfp
             && depth <= 8
             && beta.abs() < TB_WIN_IN_MAX_PLY
-            && static_eval - 80 * (depth - improving as i32) - 40 * tt_pv as i32 >= beta
+            && static_eval
+                - self.features.margin(pct(
+                    t.rfp_mul * (depth - improving as i32) + t.rfp_ttpv * tt_pv as i32,
+                    t.scale_rfp,
+                ))
+                >= beta
         {
             return static_eval;
         }
@@ -596,7 +705,9 @@ impl Searcher {
             && pos.non_pawn_material_count(pos.side_to_move()) > 0
             && beta.abs() < TB_WIN_IN_MAX_PLY
         {
-            let r = nmp_reduction(depth, static_eval, beta);
+            // Scale < 100 = smaller null-move reduction (safer).
+            let r =
+                pct(nmp_reduction(&t, depth, static_eval, beta), t.scale_nmp).clamp(1, depth - 1);
             self.moves[ply] = Move::NULL;
             self.cont_keys[ply] = ContCtx::NONE_KEY;
             if self.net.is_some() {
@@ -627,7 +738,7 @@ impl Searcher {
 
         // Probcut: dobre bicie, które przy płytszym przeszukaniu wyraźnie przekracza beta,
         // pozwala uznać odcięcie całego węzła.
-        let pc_beta = beta + 200;
+        let pc_beta = beta + self.features.margin(pct(t.probcut_margin, t.scale_probcut));
         if !pv_node
             && !in_check
             && excluded == Move::NONE
@@ -685,7 +796,11 @@ impl Searcher {
         let mut n_captures = 0;
         let mut skip_quiets = false;
         // LMP: po tylu zbadanych ruchach pozostałe ciche ruchy są pomijane.
-        let lmp_limit = (3 + depth * depth) / (2 - improving as i32);
+        // Scale > 100 = more moves tried before pruning (milder LMP).
+        let lmp_limit = pct(
+            (t.lmp_base + depth * depth) / (2 - improving as i32),
+            t.scale_lmp,
+        );
 
         // Picker dostaje `false`, żeby nie ukrył cichych szachów/matów i nie zmienił
         // kolejności remisów w `pick_best`; ciche ruchy bez szachu pomijamy poniżej
@@ -716,6 +831,7 @@ impl Searcher {
             if !root
                 && !pv_node
                 && !in_check
+                && (excluded == Move::NONE || !self.features.fix_excluded_pruning)
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && quiet
                 && !gives_check
@@ -727,14 +843,17 @@ impl Searcher {
             // Przycinanie po historii: cichy ruch z bardzo złą historią na małej głębokości
             // (ciche ruchy idą w kolejności historii, więc dalsze też pomijamy).
             if !root
+                && (!pv_node || !self.features.fix_pv_history_pruning)
                 && !in_check
+                && (excluded == Move::NONE || !self.features.fix_excluded_pruning)
                 && self.features.history_pruning
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && quiet
                 && !gives_check
                 && depth <= 4
                 && legal > 0
-                && self.hist.quiet_full(pos, m, cont) < -2048 * depth
+                && self.hist.quiet_full(pos, m, cont)
+                    < pct(-t.hist_prune * depth, t.scale_hist_prune)
             {
                 skip_quiets = true;
                 continue;
@@ -743,11 +862,17 @@ impl Searcher {
             if !root
                 && !pv_node
                 && !in_check
+                && (excluded == Move::NONE || !self.features.fix_excluded_pruning)
                 && self.features.futility
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && quiet
                 && depth <= 8
-                && static_eval + 100 + 100 * depth + 50 * tt_pv as i32 <= alpha
+                && static_eval
+                    + self.features.margin(pct(
+                        t.fut_base + t.fut_mul * depth + t.fut_ttpv * tt_pv as i32,
+                        t.scale_fut,
+                    ))
+                    <= alpha
                 && !gives_check
             {
                 skip_quiets = true;
@@ -757,12 +882,19 @@ impl Searcher {
             if !root
                 && !pv_node
                 && !in_check
+                && (excluded == Move::NONE || !self.features.fix_excluded_pruning)
                 && self.features.see_pruning
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && !gives_check
                 && depth <= 8
                 && !picked.good_see
-                && !pos.see_ge(m, if quiet { -50 * depth } else { -90 * depth })
+                && !pos.see_ge(
+                    m,
+                    pct(
+                        -depth * if quiet { t.see_quiet } else { t.see_noisy },
+                        t.scale_see,
+                    ),
+                )
             {
                 continue;
             }
@@ -788,25 +920,34 @@ impl Searcher {
             {
                 let tt_score = score_from_tt(e.score, ply as i32, pos.rule50() as i32);
                 if tt_score.abs() < TB_WIN_IN_MAX_PLY {
-                    let sbeta = tt_score - 2 * depth;
+                    let sbeta = tt_score - pct(t.sing_mul * depth / 10, t.scale_singular);
                     self.excluded[ply] = m;
+                    self.excluded_no_alt[ply] = false;
                     let v = self.negamax(pos, (depth - 1) / 2, sbeta - 1, sbeta, ply, cut_node);
+                    let no_alt =
+                        self.excluded_no_alt[ply] && self.features.fix_singular_single_legal;
+                    self.excluded_no_alt[ply] = false;
                     self.excluded[ply] = Move::NONE;
                     if self.aborted {
                         return 0;
                     }
-                    if v < sbeta {
-                        ext = if !pv_node && v < sbeta - 25 && self.dext[ply] < DOUBLE_EXT_MAX {
-                            2
-                        } else {
-                            1
-                        };
-                    } else if sbeta >= beta {
-                        // Multi-cut: także inne ruchy przekraczają beta.
-                        return sbeta;
-                    } else if tt_score >= beta {
-                        // Ruch z TT nie jest jedyny, a i tak wygląda na odcięcie: liczony płycej.
-                        ext = -1;
+                    if !no_alt {
+                        if v < sbeta {
+                            ext = if !pv_node
+                                && v < sbeta - t.dext_margin
+                                && self.dext[ply] < DOUBLE_EXT_MAX
+                            {
+                                2
+                            } else {
+                                1
+                            };
+                        } else if sbeta >= beta {
+                            // Multi-cut: także inne ruchy przekraczają beta.
+                            return sbeta;
+                        } else if tt_score >= beta {
+                            // Ruch z TT nie jest jedyny, a i tak wygląda na odcięcie: liczony płycej.
+                            ext = -1;
+                        }
                     }
                 }
             }
@@ -831,24 +972,27 @@ impl Searcher {
                 let mut s;
                 // Późne ruchy: najpierw płytsze przeszukanie zerowym oknem.
                 if self.features.lmr && depth >= 3 && legal > 1 + pv_node as i32 {
-                    let mut r = self.lmr[depth.min(63) as usize][(legal as usize).min(63)];
+                    let mut r = pct(
+                        self.lmr[depth.min(63) as usize][(legal as usize).min(63)],
+                        t.scale_lmr,
+                    );
                     r += !improving as i32;
                     r += cut_node as i32;
                     r += tt_capture as i32;
                     r -= tt_pv as i32;
                     r -= pos.in_check() as i32;
                     if quiet {
-                        r -= hist / 16384;
+                        r -= hist / t.lmr_hist_quiet;
                     } else {
                         // Bicia redukowane słabiej, dobre (SEE ≥ 0) jeszcze słabiej.
-                        r -= 1 + picked.good_see as i32 + hist / 8192;
+                        r -= 1 + picked.good_see as i32 + hist / t.lmr_hist_noisy;
                     }
                     let reduced = (new_depth - r).clamp(1, new_depth);
                     s = -self.negamax(pos, reduced, -alpha - 1, -alpha, ply + 1, true);
                     if s > alpha && reduced < new_depth {
                         // Wynik zredukowanego przeszukania koryguje głębokość ponownego:
                         // wyraźnie ponad najlepszym głębiej, ledwo ponad alfą płycej.
-                        let deeper = s > best_score + 60 + 2 * new_depth;
+                        let deeper = s > best_score + t.lmr_deeper + 2 * new_depth;
                         let shallower = s < best_score + 8;
                         let d = new_depth + deeper as i32 - shallower as i32;
                         if d > reduced {
@@ -909,6 +1053,7 @@ impl Searcher {
         if legal == 0 {
             // Bez ruchu wykluczonego: brak alternatyw to porażka weryfikacji, nie mat/pat.
             if excluded != Move::NONE {
+                self.excluded_no_alt[ply] = true;
                 return alpha;
             }
             return if in_check { mated_in(ply as i32) } else { DRAW };
@@ -931,6 +1076,8 @@ impl Searcher {
             && !(bound == Bound::Lower && best_score <= static_eval)
             && !(bound == Bound::Upper && best_score >= static_eval)
             && !is_mate(best_score)
+            && self.features.corrhist
+            && (!self.features.fix_corrhist_tb_guard || best_score.abs() < TB_WIN_IN_MAX_PLY)
         {
             self.hist.corr.update(pos, depth, best_score - static_eval);
         }
@@ -961,7 +1108,8 @@ impl Searcher {
         quiets: &[Move],
         captures: &[Move],
     ) {
-        let bonus = (300 * depth - 250).clamp(0, MAX_HISTORY / 8);
+        let t = &self.features.tune;
+        let bonus = (t.hist_bonus_mul * depth - t.hist_bonus_sub).clamp(0, MAX_HISTORY / 8);
         if quiet {
             self.hist.add_killer(ply, best);
             self.hist.update_quiet_full(pos, best, cont, bonus);
@@ -996,6 +1144,13 @@ impl Searcher {
             }
         }
         if ply >= MAX_PLY_U - 1 {
+            if self.features.fix_eval_cache && !in_check {
+                let key = pos.key();
+                if let Some(e) = self.tt.probe(key) {
+                    return e.eval;
+                }
+                return self.raw_eval_cached(pos, ply);
+            }
             return if in_check { DRAW } else { self.eval(pos, ply) };
         }
 
@@ -1024,9 +1179,20 @@ impl Searcher {
             static_eval = 0;
             best_score = -INF;
         } else {
-            static_eval = tt_entry.map_or_else(|| self.eval(pos, ply), |e| e.eval);
+            static_eval = tt_entry.map_or_else(|| self.raw_eval_cached(pos, ply), |e| e.eval);
             best_score = self.corrected(pos, static_eval);
             if best_score >= beta {
+                if self.features.fix_eval_cache {
+                    self.tt.store(
+                        key,
+                        Move::NONE,
+                        score_to_tt(best_score, ply as i32),
+                        static_eval,
+                        0,
+                        Bound::Lower,
+                        false,
+                    );
+                }
                 return best_score;
             }
             alpha = alpha.max(best_score);
@@ -1106,16 +1272,17 @@ fn time_scale(stable: usize, best_nodes: u64, nodes: u64, prev_score: i32, score
 }
 
 /// Redukcja NMP dla `depth >= 3`: zawsze w `[1, depth - 1]`, więc `depth - r >= 1`.
-fn nmp_reduction(depth: i32, static_eval: i32, beta: i32) -> i32 {
-    (3 + depth / 3 + ((static_eval - beta) / 200).min(3)).clamp(1, depth - 1)
+fn nmp_reduction(t: &crate::tune::Tune, depth: i32, static_eval: i32, beta: i32) -> i32 {
+    (t.nmp_base + depth / 3 + ((static_eval - beta) / t.nmp_eval_div).min(3)).clamp(1, depth - 1)
 }
 
 /// Tabela LMR: `0,75 + ln(d)·ln(m) / 2,25` (log × log, jak w Stockfishu i Halogenie).
-fn lmr_table() -> Box<[[i32; 64]; 64]> {
+fn lmr_table(base: i32, div: i32) -> Box<[[i32; 64]; 64]> {
+    let (base, div) = (f64::from(base) / 100.0, f64::from(div.max(1)) / 100.0);
     let mut t = Box::new([[0; 64]; 64]);
     for (d, row) in t.iter_mut().enumerate().skip(1) {
         for (m, r) in row.iter_mut().enumerate().skip(1) {
-            *r = (0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) as i32;
+            *r = (base + (d as f64).ln() * (m as f64).ln() / div) as i32;
         }
     }
     t
@@ -1246,18 +1413,217 @@ mod tests {
         assert_eq!(s.pv.len[1], 0, "qsearch musi wyczyścić PvTable na ply");
     }
 
+    /// Uruchamia gałąź singularną na węźle ply 1 (depth 8) z jedynym legalnym ruchem
+    /// i zwraca głębokość zapisaną w TT dziecka.
+    fn singular_single_legal_child_depth(fix_singular_single_legal: bool) -> i32 {
+        // Ka1 uwięziony przez Qb3; jedyny legalny ruch to h2h3, a dziecko nie jest w szachu.
+        let mut pos = Position::from_fen("7k/8/8/8/7p/1q6/7P/K7 w - - 0 1").unwrap();
+        assert!(!pos.in_check());
+        let legal = generate_legal(&pos);
+        assert_eq!(legal.len(), 1, "oczekiwany jeden legalny ruch: {legal:?}");
+        let m = legal.as_slice()[0];
+        let mut child = pos.clone();
+        child.do_move(m);
+        assert!(!child.in_check());
+
+        let mut s = searcher_with_hash(4);
+        s.set_network(None);
+        // Bez IIR, żeby zapisana w TT głębokość dziecka wprost odpowiadała `new_depth`.
+        let mut features = Features::default();
+        assert!(features.singular);
+        features.iir = false;
+        features.fix_singular_single_legal = fix_singular_single_legal;
+        s.set_features(features);
+
+        // Węzeł nie-korzeniowy na ply 1 z ruchem z TT: gałąź singularna wymaga
+        // depth >= 8 oraz wpisu e.depth >= depth - 3 i bound Lower/Exact.
+        s.tt.store(pos.key(), m, 0, 0, 8, Bound::Lower, true);
+        let score = s.negamax(&mut pos, 8, -INF, INF, 1, false);
+        assert!(
+            score > -INF && score < INF,
+            "niesensowny wynik rodzica: {score}"
+        );
+        assert_eq!(s.excluded[1], Move::NONE);
+        assert!(!s.excluded_no_alt[1]);
+
+        let e = s.tt.probe(child.key()).expect("brak wpisu TT dziecka");
+        e.depth
+    }
+
+    #[test]
+    fn singular_with_single_legal_move_does_not_extend() {
+        // Poprawka włączona: brak alternatywy po wykluczeniu ruchu z TT => ext = 0,
+        // więc dziecko dostaje depth 7.
+        assert_eq!(
+            singular_single_legal_child_depth(true),
+            7,
+            "pojedynczy legalny ruch nie może rozszerzać weryfikacji singularnej"
+        );
+        // Poprawka domyślnie wyłączona: stara logika (ext = 1) daje dziecku depth 8.
+        assert_eq!(
+            singular_single_legal_child_depth(false),
+            8,
+            "domyślnie wyłączony przełącznik powinien zachować starą ścieżkę"
+        );
+    }
+
+    #[test]
+    fn eval_cache_respects_switch_and_is_cleared() {
+        let pos = Position::startpos();
+        let mut s = searcher_with_hash(4);
+        s.set_network(None);
+
+        // Domyślnie poprawka wyłączona: wynik jak eval(), cache pozostaje pusty.
+        assert!(!s.features().fix_eval_cache);
+        let expected = s.eval(&pos, 1);
+        assert_eq!(s.raw_eval_cached(&pos, 1), expected);
+        assert_eq!(s.eval_cache[1], None);
+        // Wyłączona: wpis z pasującym kluczem nie jest czytany ani nadpisywany.
+        s.eval_cache[1] = Some((pos.key(), expected + 7));
+        assert_eq!(s.raw_eval_cached(&pos, 1), expected);
+        assert_eq!(s.eval_cache[1], Some((pos.key(), expected + 7)));
+        s.eval_cache[1] = None;
+
+        // Włączona: wypełnia cache, a drugie odwołanie zwraca zapisany wynik.
+        s.set_features(Features {
+            fix_eval_cache: true,
+            ..Features::default()
+        });
+        let v = s.raw_eval_cached(&pos, 1);
+        assert_eq!(v, expected);
+        assert_eq!(s.eval_cache[1], Some((pos.key(), v)));
+        // Inny klucz jest ignorowany i nadpisywany; dopasowany klucz jest zwracany z cache.
+        s.eval_cache[1] = Some((!pos.key(), v + 1));
+        assert_eq!(s.raw_eval_cached(&pos, 1), v);
+        assert_eq!(s.eval_cache[1], Some((pos.key(), v)));
+        s.eval_cache[1] = Some((pos.key(), v + 7));
+        assert_eq!(s.raw_eval_cached(&pos, 1), v + 7);
+
+        // new_game czyści cache.
+        s.new_game();
+        assert_eq!(s.eval_cache[1], None);
+
+        // set_network czyści cache.
+        let _ = s.raw_eval_cached(&pos, 1);
+        assert!(s.eval_cache[1].is_some());
+        s.set_network(None);
+        assert_eq!(s.eval_cache[1], None);
+
+        // search też czyści cache na starcie.
+        s.eval_cache[MAX_PLY_U] = Some((pos.key(), 123));
+        let mut search_pos = pos.clone();
+        let _ = s.search(&mut search_pos, &Limits::depth(1), &mut |_| {});
+        assert_eq!(s.eval_cache[MAX_PLY_U], None);
+    }
+
+    #[test]
+    fn eval_cache_search_is_legal_and_deterministic() {
+        let features = Features {
+            fix_eval_cache: true,
+            ..Features::default()
+        };
+        for fen in [chess::STARTPOS_FEN, "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"] {
+            let root = Position::from_fen(fen).unwrap();
+            let mut results = Vec::new();
+            for _ in 0..2 {
+                let mut pos = root.clone();
+                let mut s = searcher_with_hash(4);
+                s.set_network(None);
+                s.set_features(features);
+                let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
+                assert!(r.depth >= 4, "{fen}: {r:?}");
+                assert!(
+                    generate_legal(&root).contains(r.best),
+                    "{fen}: nielegalny best {:?}",
+                    r.best
+                );
+                results.push(r);
+            }
+            assert_eq!(results[0], results[1], "{fen}");
+        }
+    }
+
+    #[test]
+    fn eval_cache_nnue_search_is_legal_and_deterministic() {
+        let net = Some(Arc::new(nnue::random_network(32, 9)));
+        let features = Features {
+            fix_eval_cache: true,
+            ..Features::default()
+        };
+        for fen in [chess::STARTPOS_FEN, "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"] {
+            let root = Position::from_fen(fen).unwrap();
+            let mut results = Vec::new();
+            for _ in 0..2 {
+                let mut pos = root.clone();
+                let mut s = searcher_with_hash(4);
+                s.set_network(net.clone());
+                s.set_features(features);
+                let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
+                assert!(r.depth >= 1, "{fen}: {r:?}");
+                assert!(
+                    generate_legal(&root).contains(r.best),
+                    "{fen}: nielegalny best {:?}",
+                    r.best
+                );
+                results.push(r);
+            }
+            assert_eq!(results[0], results[1], "{fen}");
+        }
+    }
+
+    #[test]
+    fn qsearch_stand_pat_fix_eval_cache_stores_lower_bound_tt() {
+        let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
+        let root = Position::from_fen(fen).unwrap();
+        assert!(!root.in_check());
+        let raw_eval = crate::eval::evaluate(&root);
+
+        // Włączona: stand-pat zapisuje wpis TT z depth 0, Bound::Lower i surową oceną.
+        let mut s = searcher_with_hash(1);
+        s.set_network(None);
+        s.set_features(Features {
+            fix_eval_cache: true,
+            ..Features::default()
+        });
+        let mut pos = root.clone();
+        let score = s.qsearch(&mut pos, -30_001, -30_000, 1);
+        assert_eq!(score, raw_eval);
+        let e =
+            s.tt.probe(root.key())
+                .expect("brak wpisu TT po stand-pacie");
+        assert_eq!(e.depth, 0);
+        assert_eq!(e.bound, Bound::Lower);
+        assert_eq!(e.eval, raw_eval);
+        assert_eq!(e.mv, Move::NONE);
+
+        // Wyłączona: fresh Searcher/TT nie zapisuje wpisu stand-pat.
+        let mut off = searcher_with_hash(1);
+        off.set_network(None);
+        off.set_features(Features::default());
+        let mut pos = root.clone();
+        assert_eq!(off.qsearch(&mut pos, -30_001, -30_000, 1), raw_eval);
+        assert!(
+            off.tt.probe(root.key()).is_none(),
+            "wyłączony przełącznik nie może zapisywać stand-patu do TT"
+        );
+    }
+
     #[test]
     fn nmp_reduction_stays_within_depth_bounds() {
         for depth in [3, 4, 10] {
             for diff in [0, 100, 1000, 5000] {
                 let beta = 0;
-                let r = nmp_reduction(depth, beta + diff, beta);
+                let r = nmp_reduction(&crate::tune::Tune::default(), depth, beta + diff, beta);
                 assert!(
                     (1..=depth - 1).contains(&r),
                     "depth={depth} diff={diff} r={r}"
                 );
             }
         }
-        assert_eq!(nmp_reduction(3, 5000, 0), 2, "górne ograniczenie depth - 1");
+        assert_eq!(
+            nmp_reduction(&crate::tune::Tune::default(), 3, 5000, 0),
+            2,
+            "górne ograniczenie depth - 1"
+        );
     }
 }

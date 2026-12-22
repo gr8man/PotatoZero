@@ -74,6 +74,7 @@ pub struct TimeManager {
     start: Instant,
     soft: Option<Duration>,
     hard: Option<Duration>,
+    fixed: bool,
 }
 
 impl TimeManager {
@@ -84,6 +85,7 @@ impl TimeManager {
             start,
             soft: soft.map(Duration::from_millis),
             hard: hard.map(Duration::from_millis),
+            fixed: limits.movetime.is_some(),
         }
     }
 
@@ -100,6 +102,9 @@ impl TimeManager {
     /// Jak [`soft_expired`](Self::soft_expired), ale z miękkim limitem przeskalowanym
     /// (stabilność ruchu, udział węzłów); nigdy ponad twardy limit.
     pub fn soft_expired_scaled(&self, scale: f64) -> bool {
+        if self.fixed {
+            return self.soft.is_some_and(|s| self.elapsed() >= s);
+        }
         match (self.soft, self.hard) {
             (Some(s), Some(h)) => self.elapsed() >= s.mul_f64(scale.max(0.0)).min(h),
             (Some(s), None) => self.elapsed() >= s.mul_f64(scale.max(0.0)),
@@ -131,16 +136,17 @@ pub fn budget(limits: &Limits, stm: Color, overhead_ms: u64) -> (Option<u64>, Op
     };
     let mtg = limits
         .movestogo
-        .map_or(DEFAULT_MTG, |m| u64::from(m).clamp(1, DEFAULT_MTG));
+        .map_or(DEFAULT_MTG, |m| u64::from(m).clamp(1, 1000));
     // Czas, którego wolno użyć teraz: twardy sufit.
     let usable = time.saturating_sub(overhead_ms).max(1);
-    let ceiling = (usable * 6 / 10).max(1);
+    let ceiling = (usable.saturating_mul(6) / 10).max(1);
     // Pula do podziału: obecny czas + przyszłe dodatki - narzut za każdy przyszły ruch.
-    let pool = (time + inc * (mtg - 1))
-        .saturating_sub(overhead_ms * (mtg + 2))
+    let pool = time
+        .saturating_add(inc.saturating_mul(mtg.saturating_sub(1)))
+        .saturating_sub(overhead_ms.saturating_mul(mtg.saturating_add(2)))
         .max(1);
     let soft = (pool / mtg).clamp(1, ceiling);
-    let hard = (soft * 4).clamp(soft, ceiling);
+    let hard = soft.saturating_mul(4).clamp(soft, ceiling);
     (Some(soft), Some(hard))
 }
 
@@ -243,5 +249,104 @@ mod tests {
         };
         assert_eq!(budget(&l, Color::White, 10), (None, None));
         assert_eq!(budget(&Limits::depth(5), Color::White, 10), (None, None));
+    }
+
+    #[test]
+    fn movestogo_above_50_is_not_clamped_to_default() {
+        let l100 = Limits {
+            wtime: Some(60_000),
+            movestogo: Some(100),
+            ..Limits::default()
+        };
+        let l50 = Limits {
+            wtime: Some(60_000),
+            movestogo: Some(50),
+            ..Limits::default()
+        };
+        let (soft100, hard100) = budget(&l100, Color::White, 10);
+        let (soft100, hard100) = (soft100.unwrap(), hard100.unwrap());
+        let (soft50, _) = budget(&l50, Color::White, 10);
+        let soft50 = soft50.unwrap();
+        let ceiling = (60_000u64 - 10) * 6 / 10;
+        assert!(soft100 <= 598, "miękki dla movestogo 100: {soft100}");
+        assert!(soft100 >= 1);
+        assert!(hard100 >= soft100 && hard100 <= ceiling);
+        assert!(
+            soft100 < soft50,
+            "movestogo 100 ({soft100}) powinno dać mniej niż 50 ({soft50})"
+        );
+    }
+
+    #[test]
+    fn extreme_time_and_increment_inputs_do_not_overflow() {
+        let cases = [
+            Limits {
+                wtime: Some(u64::MAX),
+                winc: u64::MAX,
+                movestogo: Some(1),
+                ..Limits::default()
+            },
+            Limits {
+                btime: Some(u64::MAX),
+                binc: u64::MAX,
+                movestogo: Some(2),
+                ..Limits::default()
+            },
+            Limits {
+                wtime: Some(u64::MAX),
+                winc: u64::MAX,
+                movestogo: None,
+                ..Limits::default()
+            },
+            Limits {
+                btime: Some(u64::MAX),
+                binc: u64::MAX,
+                movestogo: Some(u32::MAX),
+                ..Limits::default()
+            },
+        ];
+        for l in cases {
+            let stm = if l.wtime.is_some() {
+                Color::White
+            } else {
+                Color::Black
+            };
+            let overhead = 10u64;
+            let (s, h) = budget(&l, stm, overhead);
+            let (s, h) = (s.unwrap(), h.unwrap());
+            let time = if stm == Color::White {
+                l.wtime.unwrap()
+            } else {
+                l.btime.unwrap()
+            };
+            let usable = time.saturating_sub(overhead).max(1);
+            let ceiling = (usable.saturating_mul(6) / 10).max(1);
+            assert!(s >= 1 && h >= s, "{l:?}: {s} {h}");
+            assert!(h <= ceiling, "{l:?}: twardy {h} > sufit {ceiling}");
+        }
+    }
+
+    #[test]
+    fn movetime_is_not_scaled_down() {
+        let l = Limits {
+            movetime: Some(500),
+            start: Some(Instant::now() - Duration::from_millis(250)),
+            ..Limits::default()
+        };
+        let tm = TimeManager::new(&l, Color::White, 0);
+        // Stare skalowanie 500 * 0.4 = 200 ms uznałoby limit za wygasły.
+        assert!(!tm.soft_expired_scaled(0.4));
+        assert!(!tm.soft_expired_scaled(1.0));
+        assert!(!tm.hard_expired());
+
+        let l = Limits {
+            movetime: Some(500),
+            start: Some(Instant::now() - Duration::from_millis(600)),
+            ..Limits::default()
+        };
+        let tm = TimeManager::new(&l, Color::White, 0);
+        assert!(tm.soft_expired_scaled(0.4));
+        assert!(tm.soft_expired_scaled(1.0));
+        assert!(tm.hard_expired());
     }
 }

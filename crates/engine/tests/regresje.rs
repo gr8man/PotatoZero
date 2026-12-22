@@ -121,6 +121,10 @@ fn limits_are_respected_from_first_iteration() {
     ] {
         let mut pos = Position::from_fen(fen).unwrap();
         let mut s = searcher_with_hash(1);
+        s.set_features(Features {
+            fix_first_iteration_abort: true,
+            ..Features::default()
+        });
         let start = Instant::now();
         let r = s.search(&mut pos, &limits, &mut |_| {});
         assert!(start.elapsed() < Duration::from_millis(200), "{limits:?}");
@@ -129,7 +133,12 @@ fn limits_are_respected_from_first_iteration() {
             "{fen} {limits:?}: {:?}",
             r.best
         );
-        assert!(r.depth >= 1);
+        if limits.nodes == Some(1) {
+            assert!(r.nodes <= 1, "{limits:?}: węzły {}", r.nodes);
+        }
+        if limits.depth == Some(1) {
+            assert!(r.depth >= 1, "{limits:?}: głębokość {}", r.depth);
+        }
     }
 }
 
@@ -230,6 +239,81 @@ fn hidden_one_network_does_not_overflow_accumulator() {
 }
 
 #[test]
+fn set_network_change_clears_histories() {
+    use engine::search::Searcher;
+
+    fn dirty(s: &mut Searcher) {
+        s.hist.butterfly[0][2][12] = 1234;
+        s.hist.killers[0][0] = Move(0x1234);
+        s.hist.capture[0][0][0] = 432;
+        s.hist.cont[0][0][0] = 77;
+        s.hist.corr.pawn[0][1] = 77;
+        s.hist.corr.non_pawn[1][0][2] = -88;
+    }
+
+    fn assert_dirty(s: &Searcher) {
+        assert_eq!(s.hist.butterfly[0][2][12], 1234);
+        assert_eq!(s.hist.killers[0][0], Move(0x1234));
+        assert_eq!(s.hist.capture[0][0][0], 432);
+        assert_eq!(s.hist.cont[0][0][0], 77);
+        assert_eq!(s.hist.corr.pawn[0][1], 77);
+        assert_eq!(s.hist.corr.non_pawn[1][0][2], -88);
+    }
+
+    fn assert_clean(s: &Searcher) {
+        assert_eq!(s.hist.butterfly[0][2][12], 0);
+        assert_eq!(s.hist.killers[0][0], Move::NONE);
+        assert_eq!(s.hist.capture[0][0][0], 0);
+        assert_eq!(s.hist.cont[0][0][0], 0);
+        assert_eq!(s.hist.corr.pawn[0][1], 0);
+        assert_eq!(s.hist.corr.non_pawn[1][0][2], 0);
+    }
+
+    let mut s = searcher_with_hash(1);
+    let net = Arc::new(nnue::random_network(16, 5));
+    s.set_network(None);
+
+    // None -> Some czyści historie.
+    dirty(&mut s);
+    s.set_network(Some(Arc::clone(&net)));
+    assert_clean(&s);
+
+    // Ta sama sieć nie jest zmianą — historia zostaje.
+    dirty(&mut s);
+    s.set_network(Some(Arc::clone(&net)));
+    assert_dirty(&s);
+
+    // Inna sieć czyści historię ponownie.
+    s.set_network(Some(Arc::new(nnue::random_network(16, 5))));
+    assert_clean(&s);
+
+    // Some -> None też czyści.
+    dirty(&mut s);
+    s.set_network(None);
+    assert_clean(&s);
+}
+
+#[test]
+fn default_features_search_with_single_legal_move() {
+    // Biały król w szachu hetmanem f2; jedyny legalny ruch to Kd1.
+    let fen = "8/8/8/8/8/6k1/5q2/4K3 w - - 0 1";
+    let root = Position::from_fen(fen).unwrap();
+    let legal = generate_legal(&root);
+    assert_eq!(legal.len(), 1, "{fen}: {legal:?}");
+    let mut pos = root.clone();
+    let mut s = searcher_with_hash(4);
+    assert_eq!(s.features(), Features::default());
+    let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
+    assert!(r.depth >= 4, "{fen}: głębokość {}", r.depth);
+    assert!(
+        generate_legal(&root).contains(r.best),
+        "{fen}: nielegalny best {:?}",
+        r.best
+    );
+    assert_eq!(r.best, legal.as_slice()[0]);
+}
+
+#[test]
 fn nmp_on_depth_three_subtree_stays_safe() {
     // Cicha pozycja z materiałem figur: przy głębokości 4 potomkowie mają depth 3,
     // więc NMP może się uruchomić; wcześniej redukcja mogła przekroczyć głębokość.
@@ -255,6 +339,13 @@ fn features_all_disabled_still_searches_legally() {
     assert!(default.see_pruning);
     assert!(default.check_extension);
     assert!(default.qsearch_see);
+    assert!(!default.fix_pv_history_pruning);
+    assert!(!default.fix_excluded_pruning);
+    assert!(!default.fix_improving_after_check);
+    assert!(!default.fix_singular_single_legal);
+    assert!(!default.fix_corrhist_tb_guard);
+    assert!(!default.fix_first_iteration_abort);
+    assert!(!default.fix_eval_cache);
 
     let features = Features {
         aspiration: false,
@@ -271,6 +362,16 @@ fn features_all_disabled_still_searches_legally() {
         probcut: false,
         history_pruning: false,
         qsearch_see: false,
+        corrhist: false,
+        fix_pv_history_pruning: false,
+        fix_excluded_pruning: false,
+        fix_improving_after_check: false,
+        fix_singular_single_legal: false,
+        fix_corrhist_tb_guard: false,
+        fix_first_iteration_abort: false,
+        fix_eval_cache: false,
+        margin_pct: 100,
+        tune: engine::tune::Tune::default(),
     };
     let mut s = searcher_with_hash(4);
     s.set_features(features);
@@ -280,6 +381,35 @@ fn features_all_disabled_still_searches_legally() {
         let root = Position::from_fen(fen).unwrap();
         let mut pos = root.clone();
         let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
+        assert!(r.depth >= 1, "{fen}: {r:?}");
+        assert!(
+            generate_legal(&root).contains(r.best),
+            "{fen}: nielegalny best {:?}",
+            r.best
+        );
+    }
+}
+
+#[test]
+fn v3_network_search_handles_high_rule50_and_material_scaling() {
+    let net = Arc::new(nnue::random_network_v3(16, 41));
+    let cases = [
+        (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            2,
+        ),
+        (
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 99 1",
+            2,
+        ),
+        ("4k3/8/8/8/8/8/8/3QK3 w - - 99 1", 2),
+    ];
+    for (fen, depth) in cases {
+        let root = Position::from_fen(fen).unwrap();
+        let mut pos = root.clone();
+        let mut s = searcher_with_hash(2);
+        s.set_network(Some(Arc::clone(&net)));
+        let r = s.search(&mut pos, &Limits::depth(depth), &mut |_| {});
         assert!(r.depth >= 1, "{fen}: {r:?}");
         assert!(
             generate_legal(&root).contains(r.best),

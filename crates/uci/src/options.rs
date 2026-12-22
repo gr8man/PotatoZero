@@ -86,6 +86,59 @@ pub const SPECS: &[Spec] = &[
         },
         clears_tt: true,
     },
+    // Tymczasowe przełączniki eksperymentalnych poprawek z audytu (A/B, domyślnie wyłączone
+    // na tej gałęzi eksperymentalnej; nazwy bez spacji dla fastchess).
+    Spec {
+        name: "FixPvHistory",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixExcludedPruning",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixImproving",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixSingular",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixCorrHist",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixFirstIteration",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    Spec {
+        name: "FixEvalCache",
+        kind: Kind::Check { default: false },
+        clears_tt: false,
+    },
+    // Ablation: comma-separated heuristics to switch off (nmp, rfp, futility, razoring,
+    // probcut, singular, lmp, lmr, histprune, see, qsee, iir, corrhist). Empty = all on.
+    Spec {
+        name: "Ablate",
+        kind: Kind::Str { default: "" },
+        clears_tt: false,
+    },
+    Spec {
+        name: "PruneScale",
+        kind: Kind::Spin {
+            default: 100,
+            min: 25,
+            max: 400,
+        },
+        clears_tt: false,
+    },
 ];
 
 /// Błąd ustawiania opcji.

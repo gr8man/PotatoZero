@@ -344,6 +344,14 @@ fn fen_rejects_impossible_positions() {
         ),
         ("4k3/8/8/8/8/8/8/4K3 x - - 0 1", "zła strona na ruchu"),
         ("4k3/8/8/8/8/8/8/4K3 w K - 0 1", "prawo roszady bez wieży"),
+        (
+            "4k3/8/8/8/8/8/8/K6R w K - 0 1",
+            "król na skraju planszy z prawem roszady",
+        ),
+        (
+            "4k3/8/8/8/8/8/8/R6K w Q - 0 1",
+            "król na skraju planszy z prawem roszady",
+        ),
         ("4k3/8/8/8/8/8/8/4K3", "za mało pól"),
         ("4k3/8/8/8/8/8/8/4K4 w - - 0 1", "za długa linia"),
         ("4k3/8/8/8/8/8/8 w - - 0 1", "7 linii"),

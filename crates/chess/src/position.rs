@@ -705,13 +705,25 @@ impl Position {
         self.is_repetition(ply)
     }
 
-    /// Materiał niewystarczający do mata: K-K, K+S-K, K+G-K.
+    /// Materiał niewystarczający do mata: K-K, K+S-K, K+G-K, K+GG-K (gońce na polach
+    /// tego samego koloru).
     pub fn is_insufficient_material(&self) -> bool {
         use PieceType::*;
         if self.pieces_t(Pawn) | self.pieces_t(Rook) | self.pieces_t(Queen) != 0 {
             return false;
         }
-        (self.pieces_t(Knight) | self.pieces_t(Bishop)).count_ones() <= 1
+        let knights = self.pieces_t(Knight);
+        let bishops = self.pieces_t(Bishop);
+        if (knights | bishops).count_ones() <= 1 {
+            return true;
+        }
+        if knights != 0 {
+            return false;
+        }
+        // Wyłącznie gońce: mat możliwy tylko, gdy stoją na polach obu kolorów.
+        const DARK_SQUARES: Bitboard = 0xAA55_AA55_AA55_AA55;
+        let on_dark = bishops & DARK_SQUARES;
+        on_dark == 0 || on_dark == bishops
     }
 
     // ---------- legalność ----------
@@ -723,10 +735,12 @@ impl Position {
             self.state().check_info_ready,
             "is_legal bez ensure_check_info"
         );
-        // Najczęstszy przypadek bez wywołania: zwykły ruch nie-królem, bierka niezwiązana.
+        // Najczęstszy przypadek bez wywołania: zwykły ruch nie-królem, bierka niezwiązana,
+        // a król nie jest w szachu.
         let from = m.from().bb();
         if m.kind() == MoveKind::Normal
             && (self.blockers(self.stm) | self.pieces_t(PieceType::King)) & from == 0
+            && self.checkers() == 0
         {
             return true;
         }
@@ -766,7 +780,21 @@ impl Position {
             _ if from == ksq => {
                 self.attackers_to(to, self.occupied() ^ from.bb()) & self.pieces_c(them) == 0
             }
-            _ => self.blockers(us) & from.bb() == 0 || aligned(from, to, ksq),
+            _ => {
+                if self.blockers(us) & from.bb() != 0 && !aligned(from, to, ksq) {
+                    return false;
+                }
+                if self.checkers() == 0 {
+                    return true;
+                }
+                // Ruch musi rozwiązać szach: zbić jedyną szachującą bierkę albo
+                // zasłonić linię między królem a szachującym.
+                if more_than_one(self.checkers()) {
+                    return false;
+                }
+                let checker = lsb(self.checkers());
+                to == checker || (between(ksq, checker) & to.bb() != 0)
+            }
         }
     }
 

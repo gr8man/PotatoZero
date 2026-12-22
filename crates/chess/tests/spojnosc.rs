@@ -1,7 +1,7 @@
 //! Spójność stanu na losowych partiach: klucze, cofanie ruchów, szachy, legalność,
 //! podział generatora, odbicie lustrzane, remisy.
 
-use chess::{GenType, Move, MoveList, Position, generate, generate_legal};
+use chess::{GenType, Move, MoveList, PieceType, Position, Square, generate, generate_legal};
 
 struct Rng(u64);
 
@@ -97,6 +97,89 @@ fn is_legal_matches_king_safety_after_move() {
             }
         }
     });
+}
+
+#[test]
+fn is_legal_rejects_moves_not_resolving_check() {
+    // Otwarty szach wieżą wzdłuż linii e: ruch pionkiem a2 nie zasłania i nie bije wieży.
+    let pos = Position::from_fen("4k3/4r3/8/8/8/8/P3K3/8 w - - 0 1").unwrap();
+    assert!(pos.in_check());
+    for to in [Square::parse("a3").unwrap(), Square::parse("a4").unwrap()] {
+        let m = Move::new(Square::parse("a2").unwrap(), to);
+        assert!(!pos.is_legal(m), "ruch {m:?} nie rozwiązuje szacha");
+    }
+
+    // Promocja w szachu skoczkiem: żadna promocja b7b8 nie rozwiązuje szacha.
+    let promo = Position::from_fen("4k3/1P6/8/8/8/5n2/8/4K3 w - - 0 1").unwrap();
+    assert!(promo.in_check());
+    let b7 = Square::parse("b7").unwrap();
+    let b8 = Square::parse("b8").unwrap();
+    for pt in [
+        PieceType::Queen,
+        PieceType::Knight,
+        PieceType::Rook,
+        PieceType::Bishop,
+    ] {
+        let m = Move::promotion(b7, b8, pt);
+        assert!(!promo.is_legal(m), "promocja {m:?} w szachu");
+    }
+    assert_eq!(promo.parse_uci_move("b7b8q"), None);
+
+    // Podwójny szach: żaden ruch nie-królem nie może rozwiązać obu szachów.
+    let double = Position::from_fen("4k3/8/8/8/8/8/P3r3/4K2r w - - 0 1").unwrap();
+    assert!(double.in_check());
+    assert_eq!(double.checkers().count_ones(), 2);
+    let king = double.king_sq(double.side_to_move());
+    for &m in pseudo_moves_all(&double).iter() {
+        if m.from() != king {
+            assert!(
+                !double.is_legal(m),
+                "ruch nie-królem {m:?} w podwójnym szachu"
+            );
+        }
+    }
+    assert!(
+        !generate_legal(&double).is_empty(),
+        "król ma ucieczkę z podwójnego szachu"
+    );
+
+    // Ogólnie: w pozycjach z szachem is_legal musi zgadzać się z bezpieczeństwem króla
+    // po ruchu, także dla pseudolegalnych ruchów niebędących ucieczkami z szacha.
+    for fen in [
+        "4k3/4r3/8/8/8/8/P3K3/8 w - - 0 1",
+        "4k3/1P6/8/8/8/5n2/8/4K3 w - - 0 1",
+        "4k3/8/8/8/8/8/P3r3/4K2r w - - 0 1",
+        "4k3/8/8/8/8/8/4r3/4K2r w - - 0 1",
+    ] {
+        let mut pos = Position::from_fen(fen).unwrap();
+        assert!(pos.in_check(), "{fen}");
+        let us = pos.side_to_move();
+        for &m in pseudo_moves_all(&pos).iter() {
+            let legal = pos.is_legal(m);
+            pos.do_move(m);
+            let king_safe = !pos.is_attacked_by(pos.king_sq(us), !us, pos.occupied());
+            pos.undo_move(m);
+            if m.kind() != chess::MoveKind::Castling {
+                assert_eq!(legal, king_safe, "ruch {m:?} w {fen}");
+            } else if legal {
+                assert!(king_safe, "roszada {m:?} w {fen}");
+            }
+        }
+    }
+}
+
+/// Wszystkie ruchy pseudolegalne także w szachu. `GenType::All` ma w produkcji
+/// `debug_assert!` zabraniający go w szachu, więc łączymy `Noisy` i `Quiet`.
+fn pseudo_moves_all(pos: &Position) -> MoveList {
+    let mut all = MoveList::new();
+    for gt in [GenType::Noisy, GenType::Quiet] {
+        let mut list = MoveList::new();
+        generate(pos, gt, &mut list);
+        for &m in list.iter() {
+            all.push(m);
+        }
+    }
+    all
 }
 
 #[test]
@@ -199,7 +282,14 @@ fn insufficient_material() {
         ("4k3/8/8/8/8/8/8/4KN2 w - - 0 1", true),
         ("4k3/8/8/8/8/8/8/4KB2 w - - 0 1", true),
         ("4k3/8/8/8/8/8/8/3NKN2 w - - 0 1", false),
+        // Gońce na polach tego samego koloru: K+G-K i K+GG-K to remis.
+        ("4k1b1/8/8/8/8/8/8/4KB2 w - - 0 1", true),
+        ("4k3/8/8/8/8/8/8/B1B1K3 w - - 0 1", true),
+        // Gońce na polach różnych kolorów: mat możliwy.
         ("4kb2/8/8/8/8/8/8/4KB2 w - - 0 1", false),
+        // K+NN-K: nie jest automatycznym remisem materiałowym (choć mat nie jest
+        // wymuszalny), bo pozycja mate'owa jest możliwa.
+        ("4k3/8/8/8/8/8/8/1NN1K3 w - - 0 1", false),
         ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", false),
         ("4k3/8/8/8/8/8/8/4KR2 w - - 0 1", false),
     ] {
