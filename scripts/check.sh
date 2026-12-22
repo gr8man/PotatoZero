@@ -14,7 +14,9 @@ if [[ "${1:-}" == "--heavy" ]]; then
 fi
 
 echo "== bench"
-cargo build --locked --release --quiet -p uci
+# The Bench line is measured with the default net (siec.txt) built in.
+evalfile=$(scripts/pobierz_siec.sh)
+POTATOZERO_EVALFILE=$evalfile cargo build --locked --release --quiet -p uci
 actual=$(./target/release/potatozero bench | awk '/ nodes / {print $1}')
 expected=$( { git log -1 --format=%B 2>/dev/null || true; } | sed -n 's/^Bench: \([0-9]\+\).*/\1/p' | tail -1)
 echo "bench: $actual węzłów (ostatni commit: ${expected:-brak})"
