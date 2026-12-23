@@ -27,27 +27,40 @@
 <text class="tytul" x="64" y="16">Elo on the CCRL Blitz scale</text>
 <line class="siatka" x1="64" x2="688" y1="202.0" y2="202.0"/>
 <text class="os" x="56" y="206.0" text-anchor="end">3400</text>
-<line class="siatka" x1="64" x2="688" y1="168.4" y2="168.4"/>
-<text class="os" x="56" y="172.4" text-anchor="end">3425</text>
-<line class="siatka" x1="64" x2="688" y1="134.8" y2="134.8"/>
-<text class="os" x="56" y="138.8" text-anchor="end">3450</text>
-<line class="siatka" x1="64" x2="688" y1="101.2" y2="101.2"/>
-<text class="os" x="56" y="105.2" text-anchor="end">3475</text>
-<line class="siatka" x1="64" x2="688" y1="67.6" y2="67.6"/>
-<text class="os" x="56" y="71.6" text-anchor="end">3500</text>
+<line class="siatka" x1="64" x2="688" y1="178.0" y2="178.0"/>
+<text class="os" x="56" y="182.0" text-anchor="end">3425</text>
+<line class="siatka" x1="64" x2="688" y1="154.0" y2="154.0"/>
+<text class="os" x="56" y="158.0" text-anchor="end">3450</text>
+<line class="siatka" x1="64" x2="688" y1="130.0" y2="130.0"/>
+<text class="os" x="56" y="134.0" text-anchor="end">3475</text>
+<line class="siatka" x1="64" x2="688" y1="106.0" y2="106.0"/>
+<text class="os" x="56" y="110.0" text-anchor="end">3500</text>
+<line class="siatka" x1="64" x2="688" y1="82.0" y2="82.0"/>
+<text class="os" x="56" y="86.0" text-anchor="end">3525</text>
+<line class="siatka" x1="64" x2="688" y1="58.0" y2="58.0"/>
+<text class="os" x="56" y="62.0" text-anchor="end">3550</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
-<text class="os" x="56" y="38.0" text-anchor="end">3525</text>
-<polyline class="linia" points="76.6,189.9 315.3,148.2 369.3,71.6 602.9,46.1"/>
-<g class="pkt"><circle class="cel" cx="76.6" cy="189.9" r="10"/><circle class="kropka" cx="76.6" cy="189.9" r="4"/><text class="dymek" x="76.6" y="177.9" text-anchor="start">3409</text><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
-<g class="pkt"><circle class="cel" cx="315.3" cy="148.2" r="10"/><circle class="kropka" cx="315.3" cy="148.2" r="4"/><text class="dymek" x="315.3" y="136.2" text-anchor="middle">3440</text><title>5b8170b (2026-12-17, pz004) | Carp 3.0.1 (3526): 3408 ±36, +13 -62 =75; Frozenight 6.0.0 (3362): 3440 ±35, +48 -15 =87; Stash 37.0 (3419): 3445 ±38, +35 -24 =91 | median: 3440</title></g>
-<g class="pkt"><circle class="cel" cx="369.3" cy="71.6" r="10"/><circle class="kropka" cx="369.3" cy="71.6" r="4"/><text class="dymek" x="369.3" y="59.6" text-anchor="middle">3497</text><title>384a7d4 (2026-12-17, pz005) | Carp 3.0.1 (3526): 3468 ±31, +14 -39 =97; Frozenight 6.0.0 (3362): 3501 ±38, +62 -5 =83; Stash 37.0 (3419): 3497 ±30, +46 -13 =91 | median: 3497</title></g>
-<g class="pkt"><circle class="cel" cx="602.9" cy="46.1" r="10"/><circle class="kropka" cx="602.9" cy="46.1" r="4"/><text class="dymek" x="602.9" y="34.1" text-anchor="middle">3516</text><title>acf61cc (2026-12-18, pz005) | Carp 3.0.1 (3526): 3470 ±27, +9 -33 =108; Frozenight 6.0.0 (3362): 3523 ±39, +72 -7 =71; Stash 37.0 (3419): 3516 ±32, +57 -16 =77 | median: 3516</title></g>
-<text class="wartosc" x="612.9" y="50.1">3516</text>
+<text class="os" x="56" y="38.0" text-anchor="end">3575</text>
+<polyline class="linia" points="68.2,193.4 147.8,163.6 165.8,108.9 243.6,90.6 685.8,52.2"/>
+<g class="pkt"><circle class="cel" cx="68.2" cy="193.4" r="10"/><circle class="kropka" cx="68.2" cy="193.4" r="4"/><text class="dymek" x="68.2" y="181.4" text-anchor="start">3409</text><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
+<g class="pkt"><circle class="cel" cx="147.8" cy="163.6" r="10"/><circle class="kropka" cx="147.8" cy="163.6" r="4"/><text class="dymek" x="147.8" y="151.6" text-anchor="middle">3440</text><title>5b8170b (2026-12-17, pz004) | Carp 3.0.1 (3526): 3408 ±36, +13 -62 =75; Frozenight 6.0.0 (3362): 3440 ±35, +48 -15 =87; Stash 37.0 (3419): 3445 ±38, +35 -24 =91 | median: 3440</title></g>
+<g class="pkt"><circle class="cel" cx="165.8" cy="108.9" r="10"/><circle class="kropka" cx="165.8" cy="108.9" r="4"/><text class="dymek" x="165.8" y="96.9" text-anchor="middle">3497</text><title>384a7d4 (2026-12-17, pz005) | Carp 3.0.1 (3526): 3468 ±31, +14 -39 =97; Frozenight 6.0.0 (3362): 3501 ±38, +62 -5 =83; Stash 37.0 (3419): 3497 ±30, +46 -13 =91 | median: 3497</title></g>
+<g class="pkt"><circle class="cel" cx="243.6" cy="90.6" r="10"/><circle class="kropka" cx="243.6" cy="90.6" r="4"/><text class="dymek" x="243.6" y="78.6" text-anchor="middle">3516</text><title>acf61cc (2026-12-18, pz005) | Carp 3.0.1 (3526): 3470 ±27, +9 -33 =108; Frozenight 6.0.0 (3362): 3523 ±39, +72 -7 =71; Stash 37.0 (3419): 3516 ±32, +57 -16 =77 | median: 3516</title></g>
+<g class="pkt"><circle class="cel" cx="685.8" cy="52.2" r="10"/><circle class="kropka" cx="685.8" cy="52.2" r="4"/><text class="dymek" x="685.8" y="40.2" text-anchor="end">3556</text><title>ece5542 (2026-12-22, pz018) | Carp 3.0.1 (3526): 3517 ±29, +19 -23 =108; Frozenight 6.0.0 (3362): 3556 ±40, +78 -2 =70; Stash 37.0 (3419): 3563 ±38, +66 -7 =77 | median: 3556</title></g>
+<text class="wartosc" x="695.8" y="56.2">3556</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <text class="os" x="64.0" y="224" text-anchor="start">2026-12-17</text>
+<line class="siatka" x1="168.0" x2="168.0" y1="202" y2="206"/>
+<text class="os" x="168.0" y="224" text-anchor="middle">2026-12-18</text>
+<line class="siatka" x1="272.0" x2="272.0" y1="202" y2="206"/>
+<text class="os" x="272.0" y="224" text-anchor="middle">2026-12-19</text>
 <line class="siatka" x1="376.0" x2="376.0" y1="202" y2="206"/>
-<text class="os" x="376.0" y="224" text-anchor="middle">2026-12-18</text>
+<text class="os" x="376.0" y="224" text-anchor="middle">2026-12-20</text>
+<line class="siatka" x1="480.0" x2="480.0" y1="202" y2="206"/>
+<text class="os" x="480.0" y="224" text-anchor="middle">2026-12-21</text>
+<line class="siatka" x1="584.0" x2="584.0" y1="202" y2="206"/>
+<text class="os" x="584.0" y="224" text-anchor="middle">2026-12-22</text>
 <line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
-<text class="os" x="688.0" y="224" text-anchor="end">2026-12-19</text>
-<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit acf61cc (pz005)</text>
+<text class="os" x="688.0" y="224" text-anchor="end">2026-12-23</text>
+<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit ece5542 (pz018)</text>
 </svg>
