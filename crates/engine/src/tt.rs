@@ -58,9 +58,105 @@ struct Cluster {
     slots: [AtomicU64; 2 * ENTRIES],
 }
 
+/// Pamięć pod tablicę transpozycji: na Linuxie 2 MB huge pages (mniej TLB misses),
+/// z fallbackiem do zwykłej alokacji, jeśli wyrównany przydział się nie uda.
+#[derive(Debug)]
+struct Clusters {
+    ptr: std::ptr::NonNull<Cluster>,
+    len: usize,
+    layout: std::alloc::Layout,
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+unsafe extern "C" {
+    fn madvise(addr: *mut core::ffi::c_void, length: usize, advice: i32) -> i32;
+}
+
+#[allow(unsafe_code)]
+impl Clusters {
+    #[cfg(target_os = "linux")]
+    const HUGE_PAGE: usize = 2 * 1024 * 1024;
+    /// Linux `MADV_HUGEPAGE` (z `sys/mman.h`).
+    #[cfg(target_os = "linux")]
+    const MADV_HUGEPAGE: i32 = 14;
+
+    fn try_new(n: usize) -> Option<Clusters> {
+        let bytes = n.checked_mul(std::mem::size_of::<Cluster>())?;
+        #[cfg(target_os = "linux")]
+        if let Some(layout) = Self::huge_layout(bytes)
+            && let Some(c) = Self::alloc_huge(layout, n)
+        {
+            return Some(c);
+        }
+        let layout =
+            std::alloc::Layout::from_size_align(bytes, std::mem::align_of::<Cluster>()).ok()?;
+        Self::alloc_zeroed(layout, n)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn huge_layout(bytes: usize) -> Option<std::alloc::Layout> {
+        let size = bytes
+            .checked_add(Self::HUGE_PAGE - 1)?
+            .checked_div(Self::HUGE_PAGE)?
+            .checked_mul(Self::HUGE_PAGE)?;
+        std::alloc::Layout::from_size_align(size, Self::HUGE_PAGE).ok()
+    }
+
+    /// Alokuje bez dotykania stron, prosi o huge page i dopiero wtedy zeruje pamięć:
+    /// `MADV_HUGEPAGE` musi zadziałać, zanim powstaną strony 4 KB.
+    #[cfg(target_os = "linux")]
+    fn alloc_huge(layout: std::alloc::Layout, len: usize) -> Option<Clusters> {
+        // SAFETY: `layout` ma niezerowy rozmiar; wynik sprawdzamy na null.
+        let raw = unsafe { std::alloc::alloc(layout) };
+        let ptr = std::ptr::NonNull::new(raw.cast::<Cluster>())?;
+        // SAFETY: blok ma `layout.size()` bajtów i jest żywy do `Drop`; `madvise` to
+        // podpowiedź, a zerowanie inicjalizuje każdy `Cluster` (pola `AtomicU64`).
+        unsafe {
+            let _ = madvise(ptr.as_ptr().cast(), layout.size(), Self::MADV_HUGEPAGE);
+            std::ptr::write_bytes(ptr.as_ptr().cast::<u8>(), 0, layout.size());
+        }
+        Some(Clusters { ptr, len, layout })
+    }
+
+    fn alloc_zeroed(layout: std::alloc::Layout, len: usize) -> Option<Clusters> {
+        // SAFETY: `layout` ma niezerowy rozmiar; wynik sprawdzamy na null.
+        let raw = unsafe { std::alloc::alloc_zeroed(layout) };
+        let ptr = std::ptr::NonNull::new(raw.cast::<Cluster>())?;
+        Some(Clusters { ptr, len, layout })
+    }
+}
+
+#[allow(unsafe_code)]
+impl std::ops::Deref for Clusters {
+    type Target = [Cluster];
+    fn deref(&self) -> &[Cluster] {
+        // SAFETY: `ptr` wskazuje `len` zainicjalizowanych (zerowych) `Cluster` w zaalokowanym
+        // bloku, który żyje do `Drop`; pamięć nie jest zwalniana ani przenoszona.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+#[allow(unsafe_code)]
+impl Drop for Clusters {
+    fn drop(&mut self) {
+        // SAFETY: zwalniamy dokładnie ten sam layout, którym zaalokowano `ptr`.
+        unsafe {
+            std::alloc::dealloc(self.ptr.as_ptr().cast::<u8>(), self.layout);
+        }
+    }
+}
+
+// SAFETY: `Cluster` składa się wyłącznie z `AtomicU64`; `Clusters` jest niezmienne co do
+// adresu i rozmiaru, a dostęp do atomików jest bezpieczny między wątkami.
+#[allow(unsafe_code)]
+unsafe impl Send for Clusters {}
+#[allow(unsafe_code)]
+unsafe impl Sync for Clusters {}
+
 #[derive(Debug)]
 pub struct Tt {
-    clusters: Vec<Cluster>,
+    clusters: Clusters,
     generation: std::sync::atomic::AtomicU8,
 }
 
@@ -108,9 +204,7 @@ impl Tt {
     pub fn try_new(mb: usize) -> Option<Tt> {
         let bytes = mb.max(1).checked_mul(1024 * 1024)?;
         let n = (bytes / std::mem::size_of::<Cluster>()).max(1);
-        let mut clusters = Vec::new();
-        clusters.try_reserve_exact(n).ok()?;
-        clusters.resize_with(n, Cluster::default);
+        let clusters = Clusters::try_new(n)?;
         Some(Tt {
             clusters,
             generation: std::sync::atomic::AtomicU8::new(0),
@@ -118,7 +212,7 @@ impl Tt {
     }
 
     pub fn clear(&self) {
-        for c in &self.clusters {
+        for c in self.clusters.iter() {
             for s in &c.slots {
                 s.store(0, Ordering::Relaxed);
             }
@@ -251,7 +345,18 @@ impl Tt {
                 (self.cluster(key) as *const Cluster).cast::<i8>(),
             );
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: `self.cluster(key)` zwraca poprawny wskaźnik do zaalokowanego `Cluster`;
+        // `prfm` jest podpowiedzią sprzętową i nie dereferencjuje pamięci w modelu Rust.
+        unsafe {
+            let ptr = (self.cluster(key) as *const Cluster).cast::<u8>();
+            core::arch::asm!(
+                "prfm pldl1keep, [{p}]",
+                p = in(reg) ptr,
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             let _ = key;
         }
@@ -373,6 +478,21 @@ mod tests {
         if (300 % GEN_CYCLE as usize) != 0 {
             assert!(tt.probe(1).is_none(), "stary głęboki wpis wypiera świeże");
         }
+    }
+
+    #[test]
+    fn allocation_keeps_requested_size_and_alignment() {
+        let tt = Tt::new(1);
+        assert_eq!(
+            tt.clusters.len(),
+            1024 * 1024 / std::mem::size_of::<Cluster>()
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            tt.clusters.ptr.as_ptr() as usize % Clusters::HUGE_PAGE,
+            0,
+            "TT powinna być wyrównana do 2 MB"
+        );
     }
 
     #[test]

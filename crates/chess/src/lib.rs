@@ -20,10 +20,11 @@ pub mod zobrist;
 
 pub use fen::FenError;
 pub use movegen::{
-    GenType, generate, generate_legal, has_legal_move, is_pseudo_legal, is_pseudo_legal_slow,
+    GenType, generate, generate_legal, generate_legal_moves, has_legal_move, is_pseudo_legal,
+    is_pseudo_legal_slow,
 };
 pub use perft::{perft, perft_divide};
-pub use position::{Position, StateInfo};
+pub use position::{CheckInfo, Position, StateInfo};
 pub use types::{Bitboard, Color, Move, MoveKind, MoveList, Piece, PieceType, Square};
 
 /// Pozycja startowa w notacji FEN.

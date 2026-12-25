@@ -1,7 +1,10 @@
 //! Spójność stanu na losowych partiach: klucze, cofanie ruchów, szachy, legalność,
 //! podział generatora, odbicie lustrzane, remisy.
 
-use chess::{GenType, Move, MoveList, PieceType, Position, Square, generate, generate_legal};
+use chess::{
+    GenType, Move, MoveList, PieceType, Position, Square, generate, generate_legal,
+    generate_legal_moves,
+};
 
 struct Rng(u64);
 
@@ -60,6 +63,54 @@ fn incremental_keys_match_recomputed() {
         // FEN w obie strony daje ten sam klucz.
         let again = Position::from_fen(&pos.to_fen()).unwrap();
         assert_eq!(again.key(), pos.key(), "{}", pos.to_fen());
+    });
+}
+
+fn legal_set(pos: &Position, gt: GenType) -> Vec<u16> {
+    let mut direct = MoveList::new();
+    generate_legal_moves(pos, gt, &mut direct);
+    let mut want = MoveList::new();
+    let want_gt = if pos.in_check() {
+        GenType::Evasions
+    } else {
+        gt
+    };
+    generate(pos, want_gt, &mut want);
+    let want: Vec<u16> = want
+        .iter()
+        .filter(|&&m| pos.is_legal(m))
+        .map(|m| m.0)
+        .collect();
+    let got: Vec<u16> = direct.iter().map(|m| m.0).collect();
+    assert_eq!(got, want, "gt={gt:?} w {}", pos.to_fen());
+    got
+}
+
+#[test]
+fn direct_legal_generator_matches_pseudo_filter() {
+    random_walk(8, 80, |pos| {
+        let all = legal_set(pos, GenType::All);
+        if pos.in_check() {
+            let ev = legal_set(pos, GenType::Evasions);
+            assert_eq!(ev, all, "Evasions w {}", pos.to_fen());
+        } else {
+            let noisy = legal_set(pos, GenType::Noisy);
+            let quiet = legal_set(pos, GenType::Quiet);
+            let mut union = noisy.clone();
+            union.extend_from_slice(&quiet);
+            union.sort_unstable();
+            let mut all_sorted = all.clone();
+            all_sorted.sort_unstable();
+            assert_eq!(union, all_sorted, "Noisy+Quiet w {}", pos.to_fen());
+            let mut ns = noisy.clone();
+            ns.sort_unstable();
+            ns.dedup();
+            assert_eq!(ns.len(), noisy.len(), "duplikat noisy");
+            let mut qs = quiet.clone();
+            qs.sort_unstable();
+            qs.dedup();
+            assert_eq!(qs.len(), quiet.len(), "duplikat quiet");
+        }
     });
 }
 
@@ -397,20 +448,21 @@ fn do_move_lazy_and_ensure_check_info_match_eager() {
         );
         assert_eq!(lazy.in_check(), eager.in_check(), "in_check: {ctx}");
         assert_eq!(
-            lazy.state().blockers,
-            eager.state().blockers,
+            lazy.check_info().blockers,
+            eager.check_info().blockers,
             "blockers: {ctx}"
         );
         assert_eq!(
-            lazy.state().pinners,
-            eager.state().pinners,
+            lazy.check_info().pinners,
+            eager.check_info().pinners,
             "pinners: {ctx}"
         );
         assert_eq!(
-            lazy.state().check_squares,
-            eager.state().check_squares,
+            lazy.check_info().check_squares,
+            eager.check_info().check_squares,
             "check_squares: {ctx}"
         );
+        assert_eq!(lazy.check_info(), eager.check_info(), "CheckInfo: {ctx}");
         assert_eq!(
             lazy.state().repetition,
             eager.state().repetition,
@@ -444,16 +496,16 @@ fn do_move_lazy_and_ensure_check_info_match_eager() {
             assert_eq!(lazy_gc.in_check(), eager.in_check());
             assert_eq!(lazy_none.state().checkers, eager.state().checkers);
             assert_eq!(lazy_none.in_check(), eager.in_check());
-            assert!(!lazy_gc.state().check_info_ready);
-            assert!(!lazy_none.state().check_info_ready);
+            assert!(!lazy_gc.check_info_ready());
+            assert!(!lazy_none.check_info_ready());
 
             // Ruch zerowy na dziecku zanim policzymy check_info (symulacja NMP po do_move_lazy).
             if !eager.in_check() {
                 eager.do_null_move();
                 lazy_gc.do_null_move_lazy();
-                assert!(!lazy_gc.state().check_info_ready);
+                assert!(!lazy_gc.check_info_ready());
                 lazy_gc.ensure_check_info();
-                assert!(lazy_gc.state().check_info_ready);
+                assert!(lazy_gc.check_info_ready());
                 compare_check_info(&eager, &lazy_gc, &format!("null po {m:?} w {fen}"));
                 eager.undo_null_move();
                 lazy_gc.undo_null_move();
@@ -462,8 +514,8 @@ fn do_move_lazy_and_ensure_check_info_match_eager() {
 
             lazy_gc.ensure_check_info();
             lazy_none.ensure_check_info();
-            assert!(lazy_gc.state().check_info_ready);
-            assert!(lazy_none.state().check_info_ready);
+            assert!(lazy_gc.check_info_ready());
+            assert!(lazy_none.check_info_ready());
             compare_check_info(&eager, &lazy_gc, &format!("Some({gc}) {m:?} w {fen}"));
             compare_check_info(&eager, &lazy_none, &format!("None {m:?} w {fen}"));
 

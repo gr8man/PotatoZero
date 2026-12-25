@@ -1075,6 +1075,8 @@ impl Network {
     }
 
     /// Inferencja v3 w centypionach dla wskazanego kubełka wyjściowego.
+    #[cold]
+    #[inline(never)]
     fn output_v3(&self, us: &[i16], them: &[i16], bucket: usize) -> i32 {
         let v = self.v3.as_ref().expect("wywołano output_v3 bez wag v3");
         let (qa, qb) = (self.qa, self.qb);
@@ -1685,6 +1687,19 @@ impl FinnyTable {
 }
 
 /// Stan v3/v4 stosu akumulatorów: lekkie metadane na gorącej ścieżce (pola królów + liczba bierek),
+/// Metadane jednego ply stosu akumulatorów (w jednej strukturze: lepsza lokalność cache).
+#[derive(Clone, Copy, Debug, Default)]
+struct PlyMeta {
+    /// Indeks slotu w `data` (wielokrotność `stride_blocks`) dla perspektywy białych/czarnych.
+    slot: [u16; 2],
+    /// Liczba bierek na planszy na danym ply (dla kubełków wyjściowych v3/v4/v5).
+    pieces: u8,
+    /// Czy akumulator na danym ply i dla danej perspektywy jest policzony dla bieżącej linii.
+    computed: [bool; 2],
+    /// Zmiany prowadzące z ply `p - 1` do `p` (pusta = ruch zerowy).
+    pending: Delta,
+}
+
 /// leniwe bitboardy plansz (liczone tylko przy zmianie strefy króla) i tabela Finny'ego.
 #[derive(Clone)]
 struct V3StackState {
@@ -1710,7 +1725,7 @@ impl V3StackState {
 
     #[cold]
     #[inline(never)]
-    fn ensure_board(&mut self, ply: usize, pending: &[Delta]) -> BitBoardState {
+    fn ensure_board(&mut self, ply: usize, pending: &[PlyMeta]) -> BitBoardState {
         if !self.board_computed[ply] {
             let mut bk = ply;
             while !self.board_computed[bk] {
@@ -1718,7 +1733,7 @@ impl V3StackState {
                 bk -= 1;
             }
             for p in bk + 1..=ply {
-                self.boards[p] = self.boards[p - 1].apply_delta(&pending[p]);
+                self.boards[p] = self.boards[p - 1].apply_delta(&pending[p].pending);
                 self.board_computed[p] = true;
             }
         }
@@ -1736,16 +1751,12 @@ pub struct AccStack {
     hidden: usize,
     stride_blocks: usize,
     data: Vec<simd::Align64I16>,
-    /// Indeks slotu w `data` (wielokrotność `stride_blocks`) dla `[ply][perspektywa]`.
-    slot: Vec<[usize; 2]>,
-    /// `pending[p]`: zmiany prowadzące z ply `p - 1` do `p` (pusta = ruch zerowy).
-    pending: Vec<Delta>,
-    /// Czy akumulator na danym ply i dla danej perspektywy jest policzony dla bieżącej linii.
-    computed: Vec<[bool; 2]>,
-    /// Liczba bierek na planszy na danym ply (dla kubełków wyjściowych v5 bez `V3StackState`).
-    pieces: Vec<u8>,
+    /// Metadane `[ply]`: sloty, liczba bierek, gotowość perspektyw i zmiany ruchu.
+    meta: Vec<PlyMeta>,
     /// Sieć (adres), dla której sprawdzono szybką ścieżkę wyjścia, i wynik sprawdzenia.
     small_for: (usize, bool),
+    /// Czy sieć spełnia warunki fused pairwise update+dot (bez kubełków króla, pairwise, H%64).
+    fast_pairwise: bool,
     /// Dodatkowy stan v3/v4 (bitboardy + tabela Finny'ego); `None` dla v1/v2.
     v3: Option<Box<V3StackState>>,
 }
@@ -1768,11 +1779,9 @@ impl AccStack {
             hidden,
             stride_blocks,
             data: vec![simd::Align64I16::default(); 2 * stride_blocks * plies],
-            slot: vec![[0; 2]; plies],
-            pending: vec![Delta::default(); plies],
-            computed: vec![[false; 2]; plies],
-            pieces: vec![0; plies],
+            meta: vec![PlyMeta::default(); plies],
             small_for: (0, false),
+            fast_pairwise: false,
             v3: None,
         }
     }
@@ -1784,6 +1793,7 @@ impl AccStack {
     /// Czyści cache szybkiej ścieżki wyjścia i tabelę Finny'ego po podmianie sieci.
     pub fn invalidate_cache(&mut self) {
         self.small_for = (0, false);
+        self.fast_pairwise = false;
         if let Some(st) = &mut self.v3 {
             st.finny.clear();
         }
@@ -1804,7 +1814,7 @@ impl AccStack {
 
     fn ensure_v3(&mut self) {
         if self.v3.is_none() {
-            let plies = self.computed.len();
+            let plies = self.meta.len();
             self.v3 = Some(Box::new(V3StackState::new(plies, self.stride_blocks)));
         }
     }
@@ -1813,16 +1823,16 @@ impl AccStack {
     #[inline]
     pub fn get(&self, ply: usize, c: Color) -> &[i16] {
         debug_assert!(
-            self.computed[ply][c.idx()],
+            self.meta[ply].computed[c.idx()],
             "akumulator na ply {ply} persp {} niepoliczony",
             c.idx()
         );
-        self.slot_slice(self.slot[ply][c.idx()])
+        self.slot_slice(self.meta[ply].slot[c.idx()] as usize)
     }
 
     #[cfg(test)]
     fn board_at(&mut self, ply: usize) -> BitBoardState {
-        let pending = &self.pending;
+        let pending = &self.meta;
         self.v3
             .as_mut()
             .expect("brak stanu v3")
@@ -1831,124 +1841,37 @@ impl AccStack {
 
     /// Dolicza akumulator na `ply` z zapamiętanych zmian (leniwie per perspektywa).
     pub fn update(&mut self, ply: usize, net: &Network) {
-        if self.computed[ply] == [true, true] {
+        if self.meta[ply].computed == [true, true] {
+            return;
+        }
+        if net.has_king_buckets() {
+            self.update_king_buckets(ply, net);
             return;
         }
         let h = self.hidden;
         let sb = self.stride_blocks;
-        if net.has_king_buckets() {
-            let st = self.v3.as_mut().expect("brak stanu v3 (refresh)");
-            let mut mk = ply;
-            while !st.meta_computed[mk] {
-                assert!(mk > 0, "brak policzonych metadanych u podstawy (refresh)");
-                mk -= 1;
-            }
-            for p in mk + 1..=ply {
-                let d = self.pending[p];
-                let mut ksq = st.ksq[p - 1];
-                let mut count = st.pieces[p - 1];
-                let n_sub = u8::from(d.sub[0].is_some()) + u8::from(d.sub[1].is_some());
-                let n_add = u8::from(d.add[0].is_some()) + u8::from(d.add[1].is_some());
-                count = count.saturating_sub(n_sub).saturating_add(n_add);
-                for (piece, sq) in d.add.into_iter().flatten() {
-                    if piece.kind == PieceType::King {
-                        ksq[piece.color.idx()] = sq.idx() as u8;
-                    }
-                }
-                st.ksq[p] = ksq;
-                st.pieces[p] = count;
-                st.meta_computed[p] = true;
-            }
-            for c in Color::ALL {
-                let ci = c.idx();
-                if self.computed[ply][ci] {
-                    continue;
-                }
-                let mut start_p = ply;
-                while !self.computed[start_p][ci] {
-                    assert!(
-                        start_p > 0,
-                        "brak policzonego akumulatora u podstawy (refresh)"
-                    );
-                    let prev_ksq = st.ksq[start_p - 1][ci];
-                    let cur_ksq = st.ksq[start_p][ci];
-                    if prev_ksq != cur_ksq
-                        && king_zone(c, Square(prev_ksq)) != king_zone(c, Square(cur_ksq))
-                    {
-                        break;
-                    }
-                    start_p -= 1;
-                }
-                if !self.computed[start_p][ci] {
-                    let board = st.ensure_board(start_p, &self.pending);
-                    let king = Square(st.ksq[start_p][ci]);
-                    let zone = king_zone(c, king);
-                    let dst_slot = 2 * start_p + ci;
-                    let dst_start = dst_slot * sb;
-                    let dst_slice =
-                        &mut simd::blocks_as_i16_mut(&mut self.data[dst_start..dst_start + sb])
-                            [..h];
-                    st.finny.compute_into(c, zone, king, board, net, dst_slice);
-                    self.slot[start_p][ci] = dst_slot;
-                    self.computed[start_p][ci] = true;
-                }
-                if start_p < ply {
-                    let (bucket, flip) = king_params(c, Square(st.ksq[ply][ci]));
-                    let base = bucket * INPUTS * h;
-                    for p in start_p + 1..=ply {
-                        let d = self.pending[p];
-                        if d.add[0].is_none()
-                            && d.add[1].is_none()
-                            && d.sub[0].is_none()
-                            && d.sub[1].is_none()
-                        {
-                            self.slot[p][ci] = self.slot[p - 1][ci];
-                            self.computed[p][ci] = true;
-                            continue;
-                        }
-                        let src_slot = self.slot[p - 1][ci];
-                        let dst_slot = 2 * p + ci;
-                        debug_assert!(src_slot < dst_slot);
-                        let row = |(piece, sq): (Piece, Square)| {
-                            let f = base + (feature(c, piece, sq) ^ flip) * h;
-                            &net.w0[f..f + h]
-                        };
-                        let add: [Option<&[i16]>; 2] = d.add.map(|x| x.map(row));
-                        let sub: [Option<&[i16]>; 2] = d.sub.map(|x| x.map(row));
-                        let (lo, hi) = self.data.split_at_mut(dst_slot * sb);
-                        let from =
-                            &simd::blocks_as_i16(&lo[src_slot * sb..(src_slot + 1) * sb])[..h];
-                        let to = &mut simd::blocks_as_i16_mut(&mut hi[..sb])[..h];
-                        apply_delta_rows(to, from, add, sub);
-                        self.slot[p][ci] = dst_slot;
-                        self.computed[p][ci] = true;
-                    }
-                }
-            }
-            return;
-        }
         for c in Color::ALL {
             let ci = c.idx();
-            if self.computed[ply][ci] {
+            if self.meta[ply].computed[ci] {
                 continue;
             }
             let mut k = ply;
-            while !self.computed[k][ci] {
+            while !self.meta[k].computed[ci] {
                 assert!(k > 0, "brak policzonego akumulatora u podstawy (refresh)");
                 k -= 1;
             }
             for p in k + 1..=ply {
-                let d = self.pending[p];
+                let d = self.meta[p].pending;
                 if d.add[0].is_none()
                     && d.add[1].is_none()
                     && d.sub[0].is_none()
                     && d.sub[1].is_none()
                 {
-                    self.slot[p][ci] = self.slot[p - 1][ci];
-                    self.computed[p][ci] = true;
+                    self.meta[p].slot[ci] = self.meta[p - 1].slot[ci];
+                    self.meta[p].computed[ci] = true;
                     continue;
                 }
-                let src_slot = self.slot[p - 1][ci];
+                let src_slot = self.meta[p - 1].slot[ci] as usize;
                 let dst_slot = 2 * p + ci;
                 debug_assert!(src_slot < dst_slot);
                 let row = |(piece, sq): (Piece, Square)| {
@@ -1961,8 +1884,102 @@ impl AccStack {
                 let from = &simd::blocks_as_i16(&lo[src_slot * sb..(src_slot + 1) * sb])[..h];
                 let to = &mut simd::blocks_as_i16_mut(&mut hi[..sb])[..h];
                 apply_delta_rows(to, from, add, sub);
-                self.slot[p][ci] = dst_slot;
-                self.computed[p][ci] = true;
+                self.meta[p].slot[ci] = dst_slot as u16;
+                self.meta[p].computed[ci] = true;
+            }
+        }
+    }
+
+    /// Ścieżka v3/v4 (z kubełkami króla i tabelą Finny'ego), wydzielona poza gorący I-cache v2/v5.
+    #[cold]
+    #[inline(never)]
+    fn update_king_buckets(&mut self, ply: usize, net: &Network) {
+        let h = self.hidden;
+        let sb = self.stride_blocks;
+        let st = self.v3.as_mut().expect("brak stanu v3 (refresh)");
+        let mut mk = ply;
+        while !st.meta_computed[mk] {
+            assert!(mk > 0, "brak policzonych metadanych u podstawy (refresh)");
+            mk -= 1;
+        }
+        for p in mk + 1..=ply {
+            let d = self.meta[p].pending;
+            let mut ksq = st.ksq[p - 1];
+            let mut count = st.pieces[p - 1];
+            let n_sub = u8::from(d.sub[0].is_some()) + u8::from(d.sub[1].is_some());
+            let n_add = u8::from(d.add[0].is_some()) + u8::from(d.add[1].is_some());
+            count = count.saturating_sub(n_sub).saturating_add(n_add);
+            for (piece, sq) in d.add.into_iter().flatten() {
+                if piece.kind == PieceType::King {
+                    ksq[piece.color.idx()] = sq.idx() as u8;
+                }
+            }
+            st.ksq[p] = ksq;
+            st.pieces[p] = count;
+            st.meta_computed[p] = true;
+        }
+        for c in Color::ALL {
+            let ci = c.idx();
+            if self.meta[ply].computed[ci] {
+                continue;
+            }
+            let mut start_p = ply;
+            while !self.meta[start_p].computed[ci] {
+                assert!(
+                    start_p > 0,
+                    "brak policzonego akumulatora u podstawy (refresh)"
+                );
+                let prev_ksq = st.ksq[start_p - 1][ci];
+                let cur_ksq = st.ksq[start_p][ci];
+                if prev_ksq != cur_ksq
+                    && king_zone(c, Square(prev_ksq)) != king_zone(c, Square(cur_ksq))
+                {
+                    break;
+                }
+                start_p -= 1;
+            }
+            if !self.meta[start_p].computed[ci] {
+                let board = st.ensure_board(start_p, &self.meta);
+                let king = Square(st.ksq[start_p][ci]);
+                let zone = king_zone(c, king);
+                let dst_slot = 2 * start_p + ci;
+                let dst_start = dst_slot * sb;
+                let dst_slice =
+                    &mut simd::blocks_as_i16_mut(&mut self.data[dst_start..dst_start + sb])[..h];
+                st.finny.compute_into(c, zone, king, board, net, dst_slice);
+                self.meta[start_p].slot[ci] = dst_slot as u16;
+                self.meta[start_p].computed[ci] = true;
+            }
+            if start_p < ply {
+                let (bucket, flip) = king_params(c, Square(st.ksq[ply][ci]));
+                let base = bucket * INPUTS * h;
+                for p in start_p + 1..=ply {
+                    let d = self.meta[p].pending;
+                    if d.add[0].is_none()
+                        && d.add[1].is_none()
+                        && d.sub[0].is_none()
+                        && d.sub[1].is_none()
+                    {
+                        self.meta[p].slot[ci] = self.meta[p - 1].slot[ci];
+                        self.meta[p].computed[ci] = true;
+                        continue;
+                    }
+                    let src_slot = self.meta[p - 1].slot[ci] as usize;
+                    let dst_slot = 2 * p + ci;
+                    debug_assert!(src_slot < dst_slot);
+                    let row = |(piece, sq): (Piece, Square)| {
+                        let f = base + (feature(c, piece, sq) ^ flip) * h;
+                        &net.w0[f..f + h]
+                    };
+                    let add: [Option<&[i16]>; 2] = d.add.map(|x| x.map(row));
+                    let sub: [Option<&[i16]>; 2] = d.sub.map(|x| x.map(row));
+                    let (lo, hi) = self.data.split_at_mut(dst_slot * sb);
+                    let from = &simd::blocks_as_i16(&lo[src_slot * sb..(src_slot + 1) * sb])[..h];
+                    let to = &mut simd::blocks_as_i16_mut(&mut hi[..sb])[..h];
+                    apply_delta_rows(to, from, add, sub);
+                    self.meta[p].slot[ci] = dst_slot as u16;
+                    self.meta[p].computed[ci] = true;
+                }
             }
         }
     }
@@ -1971,14 +1988,19 @@ impl AccStack {
     pub fn refresh(&mut self, ply: usize, pos: &Position, net: &Network) {
         let adres = net as *const Network as usize;
         self.small_for = (adres, net.small_output_weights());
-        self.pieces[ply] = pos.occupied().count_ones() as u8;
+        self.fast_pairwise = !net.has_king_buckets()
+            && net.pairwise
+            && self.hidden >= 64
+            && self.hidden.is_multiple_of(64)
+            && self.hidden <= MAX_HIDDEN;
+        self.meta[ply].pieces = pos.occupied().count_ones() as u8;
         if net.has_king_buckets() {
             self.refresh_v3(ply, pos, net);
             return;
         }
         let h = self.hidden;
-        self.slot[ply] = [2 * ply, 2 * ply + 1];
-        self.computed[ply] = [true, true];
+        self.meta[ply].slot = [(2 * ply) as u16, (2 * ply + 1) as u16];
+        self.meta[ply].computed = [true, true];
         let mut occ = pos.occupied();
         let piece_count = occ.count_ones() as usize;
         if piece_count <= 32 {
@@ -2041,8 +2063,8 @@ impl AccStack {
             st.board_computed[ply] = true;
             st.finny.clear();
         }
-        self.slot[ply] = [2 * ply, 2 * ply + 1];
-        self.computed[ply] = [true, true];
+        self.meta[ply].slot = [(2 * ply) as u16, (2 * ply + 1) as u16];
+        self.meta[ply].computed = [true, true];
         for c in Color::ALL {
             let slot_idx = 2 * ply + c.idx();
             let king = ksq[c.idx()];
@@ -2064,11 +2086,14 @@ impl AccStack {
     /// Ruch z `ply` na `ply + 1`: zapamiętuje zmiany (liczone dopiero przy ocenie).
     #[inline]
     pub fn apply(&mut self, ply: usize, delta: &Delta, _net: &Network) {
-        self.pending[ply + 1] = *delta;
-        self.computed[ply + 1] = [false, false];
+        self.meta[ply + 1].pending = *delta;
+        self.meta[ply + 1].computed = [false, false];
         let n_sub = u8::from(delta.sub[0].is_some()) + u8::from(delta.sub[1].is_some());
         let n_add = u8::from(delta.add[0].is_some()) + u8::from(delta.add[1].is_some());
-        self.pieces[ply + 1] = self.pieces[ply].saturating_sub(n_sub).saturating_add(n_add);
+        self.meta[ply + 1].pieces = self.meta[ply]
+            .pieces
+            .saturating_sub(n_sub)
+            .saturating_add(n_add);
         if let Some(st) = &mut self.v3 {
             st.meta_computed[ply + 1] = false;
             st.board_computed[ply + 1] = false;
@@ -2078,9 +2103,9 @@ impl AccStack {
     /// Ruch zerowy: akumulator bez zmian (pusta lista zmian = współdzielony slot bez kopii).
     #[inline]
     pub fn copy_up(&mut self, ply: usize) {
-        self.pending[ply + 1] = Delta::default();
-        self.computed[ply + 1] = [false, false];
-        self.pieces[ply + 1] = self.pieces[ply];
+        self.meta[ply + 1].pending = Delta::default();
+        self.meta[ply + 1].computed = [false, false];
+        self.meta[ply + 1].pieces = self.meta[ply].pieces;
         if let Some(st) = &mut self.v3 {
             st.meta_computed[ply + 1] = false;
             st.board_computed[ply + 1] = false;
@@ -2089,15 +2114,108 @@ impl AccStack {
 
     /// Ocena w centypionach z perspektywy strony na ruchu `stm` (dolicza akumulator).
     pub fn evaluate(&mut self, ply: usize, stm: Color, net: &Network) -> i32 {
+        let small_ok = self.small_for == (net as *const Network as usize, true);
+        if small_ok
+            && self.fast_pairwise
+            && ply > 0
+            && self.meta[ply].computed == [false, false]
+            && {
+                if self.meta[ply - 1].computed != [true, true] {
+                    // Rodzic bywa niepoliczony (szach, ruch zerowy, eval z TT): dolicz go,
+                    // żeby dziecko i tak poszło szybką fuzją zamiast osobnym dotem.
+                    let d = self.meta[ply].pending;
+                    if matches!(
+                        (d.add, d.sub),
+                        ([Some(_), None], [Some(_), None]) | ([Some(_), None], [Some(_), Some(_)])
+                    ) {
+                        self.update(ply - 1, net);
+                    }
+                }
+                self.meta[ply - 1].computed == [true, true]
+            }
+        {
+            let d = self.meta[ply].pending;
+            if let ([Some(a), None], [Some(s1), sub2]) = (d.add, d.sub) {
+                let h = self.hidden;
+                let h2 = h / 2;
+                let sb = self.stride_blocks;
+                let src_w = self.meta[ply - 1].slot[0] as usize;
+                let src_b = self.meta[ply - 1].slot[1] as usize;
+                let dst_base = 2 * ply;
+                let (lo, hi) = self.data.split_at_mut(dst_base * sb);
+                let (hi_w, hi_b) = hi.split_at_mut(sb);
+                let from_w = &simd::blocks_as_i16(&lo[src_w * sb..(src_w + 1) * sb])[..h];
+                let from_b = &simd::blocks_as_i16(&lo[src_b * sb..(src_b + 1) * sb])[..h];
+                let to_w = &mut simd::blocks_as_i16_mut(hi_w)[..h];
+                let to_b = &mut simd::blocks_as_i16_mut(&mut hi_b[..sb])[..h];
+                let row = |c: Color, (piece, sq): (Piece, Square)| {
+                    let f = feature(c, piece, sq) * h;
+                    &net.w0[f..f + h]
+                };
+                let (w1, bias) = if let Some(v) = &net.v4 {
+                    let k =
+                        output_bucket(usize::from(self.meta[ply].pieces)).min(OUTPUT_BUCKETS - 1);
+                    (&v.w1[k * h..(k + 1) * h], v.b1[k])
+                } else {
+                    (&net.w1[..h], net.b1)
+                };
+                let (w1_w, w1_b) = if stm == Color::White {
+                    (&w1[..h2], &w1[h2..h])
+                } else {
+                    (&w1[h2..h], &w1[..h2])
+                };
+                let sum = match sub2 {
+                    None => {
+                        simd::add1_sub1_and_pairwise_dot_one(
+                            to_w,
+                            from_w,
+                            row(Color::White, a),
+                            row(Color::White, s1),
+                            w1_w,
+                            net.qa,
+                        ) + simd::add1_sub1_and_pairwise_dot_one(
+                            to_b,
+                            from_b,
+                            row(Color::Black, a),
+                            row(Color::Black, s1),
+                            w1_b,
+                            net.qa,
+                        )
+                    }
+                    Some(s2) => {
+                        simd::add1_sub2_and_pairwise_dot_one(
+                            to_w,
+                            from_w,
+                            row(Color::White, a),
+                            row(Color::White, s1),
+                            row(Color::White, s2),
+                            w1_w,
+                            net.qa,
+                        ) + simd::add1_sub2_and_pairwise_dot_one(
+                            to_b,
+                            from_b,
+                            row(Color::Black, a),
+                            row(Color::Black, s1),
+                            row(Color::Black, s2),
+                            w1_b,
+                            net.qa,
+                        )
+                    }
+                };
+                self.meta[ply].slot = [dst_base as u16, (dst_base + 1) as u16];
+                self.meta[ply].computed = [true, true];
+                return net.finish_with_bias(sum, bias);
+            }
+        }
         self.update(ply, net);
         let bucket = if net.has_output_buckets() {
-            output_bucket(usize::from(self.pieces[ply]))
+            output_bucket(usize::from(self.meta[ply].pieces))
         } else {
             0
         };
         let (us, them) = (self.get(ply, stm), self.get(ply, !stm));
         // Szybka ścieżka tylko dla sieci sprawdzonej przy `refresh` (ten sam adres).
-        if self.small_for == (net as *const Network as usize, true) {
+        if small_ok {
             net.output_small_with_bucket(us, them, bucket)
         } else {
             net.output_with_bucket(us, them, bucket)
@@ -2897,48 +3015,310 @@ __pznn_v3_l1_block8_asm:
         #[target_feature(enable = "avx2")]
         pub unsafe fn add1_sub1(to: &mut [i16], from: &[i16], a: &[i16], s: &[i16]) {
             let n = to.len().min(from.len()).min(a.len()).min(s.len());
-            let (pt, pf, pa, ps) = (to.as_mut_ptr(), from.as_ptr(), a.as_ptr(), s.as_ptr());
-            let mut i = 0;
-            while i + 64 <= n {
-                // SAFETY: i + 64 <= n, `to` nie zachodzi na slice'y wejściowe.
+            let (mut pt, mut pf, mut pa, mut ps) =
+                (to.as_mut_ptr(), from.as_ptr(), a.as_ptr(), s.as_ptr());
+            let mut i = 0usize;
+            if n >= 128 {
+                let cnt = n / 128;
+                i = cnt * 128;
+                // SAFETY: cnt * 128 <= n; `to` nie zachodzi na slice'y wejściowe.
                 unsafe {
-                    let f0 = _mm256_loadu_si256(pf.add(i).cast());
-                    let a0 = _mm256_loadu_si256(pa.add(i).cast());
-                    let s0 = _mm256_loadu_si256(ps.add(i).cast());
-                    let f1 = _mm256_loadu_si256(pf.add(i + 16).cast());
-                    let a1 = _mm256_loadu_si256(pa.add(i + 16).cast());
-                    let s1 = _mm256_loadu_si256(ps.add(i + 16).cast());
-                    let f2 = _mm256_loadu_si256(pf.add(i + 32).cast());
-                    let a2 = _mm256_loadu_si256(pa.add(i + 32).cast());
-                    let s2 = _mm256_loadu_si256(ps.add(i + 32).cast());
-                    let f3 = _mm256_loadu_si256(pf.add(i + 48).cast());
-                    let a3 = _mm256_loadu_si256(pa.add(i + 48).cast());
-                    let s3 = _mm256_loadu_si256(ps.add(i + 48).cast());
-                    let r0 = _mm256_sub_epi16(_mm256_add_epi16(f0, a0), s0);
-                    let r1 = _mm256_sub_epi16(_mm256_add_epi16(f1, a1), s1);
-                    let r2 = _mm256_sub_epi16(_mm256_add_epi16(f2, a2), s2);
-                    let r3 = _mm256_sub_epi16(_mm256_add_epi16(f3, a3), s3);
-                    _mm256_storeu_si256(pt.add(i).cast(), r0);
-                    _mm256_storeu_si256(pt.add(i + 16).cast(), r1);
-                    _mm256_storeu_si256(pt.add(i + 32).cast(), r2);
-                    _mm256_storeu_si256(pt.add(i + 48).cast(), r3);
+                    std::arch::asm!(
+                        "2:",
+                        "vmovdqu ymm0, [{pf}]",
+                        "vmovdqu ymm1, [{pf} + 32]",
+                        "vmovdqu ymm2, [{pf} + 64]",
+                        "vmovdqu ymm3, [{pf} + 96]",
+                        "vmovdqu ymm4, [{pf} + 128]",
+                        "vmovdqu ymm5, [{pf} + 160]",
+                        "vmovdqu ymm6, [{pf} + 192]",
+                        "vmovdqu ymm7, [{pf} + 224]",
+                        "vpaddw ymm0, ymm0, [{pa}]",
+                        "vpaddw ymm1, ymm1, [{pa} + 32]",
+                        "vpaddw ymm2, ymm2, [{pa} + 64]",
+                        "vpaddw ymm3, ymm3, [{pa} + 96]",
+                        "vpaddw ymm4, ymm4, [{pa} + 128]",
+                        "vpaddw ymm5, ymm5, [{pa} + 160]",
+                        "vpaddw ymm6, ymm6, [{pa} + 192]",
+                        "vpaddw ymm7, ymm7, [{pa} + 224]",
+                        "vpsubw ymm0, ymm0, [{ps}]",
+                        "vpsubw ymm1, ymm1, [{ps} + 32]",
+                        "vpsubw ymm2, ymm2, [{ps} + 64]",
+                        "vpsubw ymm3, ymm3, [{ps} + 96]",
+                        "vpsubw ymm4, ymm4, [{ps} + 128]",
+                        "vpsubw ymm5, ymm5, [{ps} + 160]",
+                        "vpsubw ymm6, ymm6, [{ps} + 192]",
+                        "vpsubw ymm7, ymm7, [{ps} + 224]",
+                        "vmovdqu [{pt}], ymm0",
+                        "vmovdqu [{pt} + 32], ymm1",
+                        "vmovdqu [{pt} + 64], ymm2",
+                        "vmovdqu [{pt} + 96], ymm3",
+                        "vmovdqu [{pt} + 128], ymm4",
+                        "vmovdqu [{pt} + 160], ymm5",
+                        "vmovdqu [{pt} + 192], ymm6",
+                        "vmovdqu [{pt} + 224], ymm7",
+                        "add {pt}, 256",
+                        "add {pf}, 256",
+                        "add {pa}, 256",
+                        "add {ps}, 256",
+                        "sub {cnt}, 1",
+                        "jnz 2b",
+                        pt = inout(reg) pt,
+                        pf = inout(reg) pf,
+                        pa = inout(reg) pa,
+                        ps = inout(reg) ps,
+                        cnt = inout(reg) cnt => _,
+                        out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+                        out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+                        options(nostack),
+                    );
                 }
-                i += 64;
             }
             while i + 16 <= n {
                 // SAFETY: i + 16 <= n.
                 unsafe {
-                    let vf = _mm256_loadu_si256(pf.add(i).cast());
-                    let va = _mm256_loadu_si256(pa.add(i).cast());
-                    let vs = _mm256_loadu_si256(ps.add(i).cast());
+                    let vf = _mm256_loadu_si256(pf.cast());
+                    let va = _mm256_loadu_si256(pa.cast());
+                    let vs = _mm256_loadu_si256(ps.cast());
                     let vr = _mm256_sub_epi16(_mm256_add_epi16(vf, va), vs);
-                    _mm256_storeu_si256(pt.add(i).cast(), vr);
+                    _mm256_storeu_si256(pt.cast(), vr);
+                    pt = pt.add(16);
+                    pf = pf.add(16);
+                    pa = pa.add(16);
+                    ps = ps.add(16);
                 }
                 i += 16;
             }
             if i < n {
                 super::add1_sub1_impl(&mut to[i..n], &from[i..n], &a[i..n], &s[i..n]);
             }
+        }
+
+        /// Fuzja `to = from + a - s` oraz `Σ clamp(to[i]) * clamp(to[i + half]) * w[i]`
+        /// dla jednej perspektywy (`half % 32 == 0`, `32 <= half <= 2048`).
+        #[target_feature(enable = "avx2")]
+        pub unsafe fn add1_sub1_and_pairwise_dot_one(
+            to: &mut [i16],
+            from: &[i16],
+            a: &[i16],
+            s: &[i16],
+            w: &[i16],
+            qa: i32,
+        ) -> i64 {
+            let half = to.len() / 2;
+            debug_assert!(
+                to.len() == 2 * half
+                    && from.len() >= 2 * half
+                    && a.len() >= 2 * half
+                    && s.len() >= 2 * half
+                    && w.len() >= half
+                    && half >= 32
+                    && half.is_multiple_of(32)
+                    && half <= 2048
+            );
+            let pt = to.as_mut_ptr();
+            let pf = from.as_ptr();
+            let pa = a.as_ptr();
+            let ps = s.as_ptr();
+            let pw = w.as_ptr();
+            let h2_bytes = half * 2;
+            let cnt = half / 32;
+            let top = qa.clamp(0, 255);
+            let acc0: __m256i;
+            let acc1: __m256i;
+            // SAFETY: sprawdzone `half >= 32`, `half % 32 == 0`, `half <= 2048`,
+            // bufory mają co najmniej `2 * half` (i `half` dla `w`).
+            unsafe {
+                std::arch::asm!(
+                    "vpxor ymm12, ymm12, ymm12",
+                    "vmovd xmm13, {top:e}",
+                    "vpbroadcastw ymm13, xmm13",
+                    "vpxor ymm14, ymm14, ymm14",
+                    "vpxor ymm15, ymm15, ymm15",
+                    "2:",
+                    "vmovdqu ymm0, [{pf}]",
+                    "vpaddw ymm0, ymm0, [{pa}]",
+                    "vpsubw ymm0, ymm0, [{ps}]",
+                    "vmovdqu [{pt}], ymm0",
+                    "vmovdqu ymm1, [{pf} + 32]",
+                    "vpaddw ymm1, ymm1, [{pa} + 32]",
+                    "vpsubw ymm1, ymm1, [{ps} + 32]",
+                    "vmovdqu [{pt} + 32], ymm1",
+                    "vmovdqu ymm2, [{pf} + {h2}]",
+                    "vpaddw ymm2, ymm2, [{pa} + {h2}]",
+                    "vpsubw ymm2, ymm2, [{ps} + {h2}]",
+                    "vmovdqu [{pt} + {h2}], ymm2",
+                    "vmovdqu ymm3, [{pf} + {h2} + 32]",
+                    "vpaddw ymm3, ymm3, [{pa} + {h2} + 32]",
+                    "vpsubw ymm3, ymm3, [{ps} + {h2} + 32]",
+                    "vmovdqu [{pt} + {h2} + 32], ymm3",
+                    "vpmaxsw ymm0, ymm0, ymm12",
+                    "vpminsw ymm0, ymm0, ymm13",
+                    "vpmaxsw ymm2, ymm2, ymm12",
+                    "vpminsw ymm2, ymm2, ymm13",
+                    "vpmullw ymm2, ymm2, [{pw}]",
+                    "vpmaddwd ymm0, ymm0, ymm2",
+                    "vpaddd ymm14, ymm14, ymm0",
+                    "vpmaxsw ymm1, ymm1, ymm12",
+                    "vpminsw ymm1, ymm1, ymm13",
+                    "vpmaxsw ymm3, ymm3, ymm12",
+                    "vpminsw ymm3, ymm3, ymm13",
+                    "vpmullw ymm3, ymm3, [{pw} + 32]",
+                    "vpmaddwd ymm1, ymm1, ymm3",
+                    "vpaddd ymm15, ymm15, ymm1",
+                    "add {pt}, 64",
+                    "add {pf}, 64",
+                    "add {pa}, 64",
+                    "add {ps}, 64",
+                    "add {pw}, 64",
+                    "sub {cnt}, 1",
+                    "jnz 2b",
+                    pt = inout(reg) pt => _,
+                    pf = inout(reg) pf => _,
+                    pa = inout(reg) pa => _,
+                    ps = inout(reg) ps => _,
+                    pw = inout(reg) pw => _,
+                    h2 = in(reg) h2_bytes,
+                    cnt = inout(reg) cnt => _,
+                    top = in(reg) top,
+                    out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+                    out("ymm12") _, out("ymm13") _,
+                    out("ymm14") acc0,
+                    out("ymm15") acc1,
+                    options(nostack),
+                );
+            }
+            let sum0 = _mm256_add_epi64(
+                _mm256_cvtepi32_epi64(_mm256_castsi256_si128(acc0)),
+                _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(acc0)),
+            );
+            let sum1 = _mm256_add_epi64(
+                _mm256_cvtepi32_epi64(_mm256_castsi256_si128(acc1)),
+                _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(acc1)),
+            );
+            let vsum = _mm256_add_epi64(sum0, sum1);
+            let mut tory = [0i64; 4];
+            // SAFETY: zapis 32 bajtów do tablicy 4 × i64.
+            unsafe { _mm256_storeu_si256(tory.as_mut_ptr().cast(), vsum) };
+            tory[0] + tory[1] + tory[2] + tory[3]
+        }
+
+        /// Fuzja `to = from + a - s1 - s2` oraz `Σ clamp(to[i]) * clamp(to[i + half]) * w[i]`
+        /// dla jednej perspektywy (`half % 32 == 0`, `32 <= half <= 2048`).
+        #[target_feature(enable = "avx2")]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe fn add1_sub2_and_pairwise_dot_one(
+            to: &mut [i16],
+            from: &[i16],
+            a: &[i16],
+            s1: &[i16],
+            s2: &[i16],
+            w: &[i16],
+            qa: i32,
+        ) -> i64 {
+            let half = to.len() / 2;
+            debug_assert!(
+                to.len() == 2 * half
+                    && from.len() >= 2 * half
+                    && a.len() >= 2 * half
+                    && s1.len() >= 2 * half
+                    && s2.len() >= 2 * half
+                    && w.len() >= half
+                    && half >= 32
+                    && half.is_multiple_of(32)
+                    && half <= 2048
+            );
+            let pt = to.as_mut_ptr();
+            let pf = from.as_ptr();
+            let pa = a.as_ptr();
+            let ps1 = s1.as_ptr();
+            let ps2 = s2.as_ptr();
+            let pw = w.as_ptr();
+            let h2_bytes = half * 2;
+            let cnt = half / 32;
+            let top = qa.clamp(0, 255);
+            let acc0: __m256i;
+            let acc1: __m256i;
+            // SAFETY: jak w `add1_sub1_and_pairwise_dot_one`.
+            unsafe {
+                std::arch::asm!(
+                    "vpxor ymm12, ymm12, ymm12",
+                    "vmovd xmm13, {top:e}",
+                    "vpbroadcastw ymm13, xmm13",
+                    "vpxor ymm14, ymm14, ymm14",
+                    "vpxor ymm15, ymm15, ymm15",
+                    "2:",
+                    "vmovdqu ymm0, [{pf}]",
+                    "vpaddw ymm0, ymm0, [{pa}]",
+                    "vpsubw ymm0, ymm0, [{ps1}]",
+                    "vpsubw ymm0, ymm0, [{ps2}]",
+                    "vmovdqu [{pt}], ymm0",
+                    "vmovdqu ymm1, [{pf} + 32]",
+                    "vpaddw ymm1, ymm1, [{pa} + 32]",
+                    "vpsubw ymm1, ymm1, [{ps1} + 32]",
+                    "vpsubw ymm1, ymm1, [{ps2} + 32]",
+                    "vmovdqu [{pt} + 32], ymm1",
+                    "vmovdqu ymm2, [{pf} + {h2}]",
+                    "vpaddw ymm2, ymm2, [{pa} + {h2}]",
+                    "vpsubw ymm2, ymm2, [{ps1} + {h2}]",
+                    "vpsubw ymm2, ymm2, [{ps2} + {h2}]",
+                    "vmovdqu [{pt} + {h2}], ymm2",
+                    "vmovdqu ymm3, [{pf} + {h2} + 32]",
+                    "vpaddw ymm3, ymm3, [{pa} + {h2} + 32]",
+                    "vpsubw ymm3, ymm3, [{ps1} + {h2} + 32]",
+                    "vpsubw ymm3, ymm3, [{ps2} + {h2} + 32]",
+                    "vmovdqu [{pt} + {h2} + 32], ymm3",
+                    "vpmaxsw ymm0, ymm0, ymm12",
+                    "vpminsw ymm0, ymm0, ymm13",
+                    "vpmaxsw ymm2, ymm2, ymm12",
+                    "vpminsw ymm2, ymm2, ymm13",
+                    "vpmullw ymm2, ymm2, [{pw}]",
+                    "vpmaddwd ymm0, ymm0, ymm2",
+                    "vpaddd ymm14, ymm14, ymm0",
+                    "vpmaxsw ymm1, ymm1, ymm12",
+                    "vpminsw ymm1, ymm1, ymm13",
+                    "vpmaxsw ymm3, ymm3, ymm12",
+                    "vpminsw ymm3, ymm3, ymm13",
+                    "vpmullw ymm3, ymm3, [{pw} + 32]",
+                    "vpmaddwd ymm1, ymm1, ymm3",
+                    "vpaddd ymm15, ymm15, ymm1",
+                    "add {pt}, 64",
+                    "add {pf}, 64",
+                    "add {pa}, 64",
+                    "add {ps1}, 64",
+                    "add {ps2}, 64",
+                    "add {pw}, 64",
+                    "sub {cnt}, 1",
+                    "jnz 2b",
+                    pt = inout(reg) pt => _,
+                    pf = inout(reg) pf => _,
+                    pa = inout(reg) pa => _,
+                    ps1 = inout(reg) ps1 => _,
+                    ps2 = inout(reg) ps2 => _,
+                    pw = inout(reg) pw => _,
+                    h2 = in(reg) h2_bytes,
+                    cnt = inout(reg) cnt => _,
+                    top = in(reg) top,
+                    out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+                    out("ymm12") _, out("ymm13") _,
+                    out("ymm14") acc0,
+                    out("ymm15") acc1,
+                    options(nostack),
+                );
+            }
+            let sum0 = _mm256_add_epi64(
+                _mm256_cvtepi32_epi64(_mm256_castsi256_si128(acc0)),
+                _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(acc0)),
+            );
+            let sum1 = _mm256_add_epi64(
+                _mm256_cvtepi32_epi64(_mm256_castsi256_si128(acc1)),
+                _mm256_cvtepi32_epi64(_mm256_extracti128_si256::<1>(acc1)),
+            );
+            let vsum = _mm256_add_epi64(sum0, sum1);
+            let mut tory = [0i64; 4];
+            // SAFETY: zapis 32 bajtów do tablicy 4 × i64.
+            unsafe { _mm256_storeu_si256(tory.as_mut_ptr().cast(), vsum) };
+            tory[0] + tory[1] + tory[2] + tory[3]
         }
 
         #[target_feature(enable = "avx2")]
@@ -4219,27 +4599,55 @@ __pznn_v3_l1_block8_asm:
         #[target_feature(enable = "neon")]
         pub fn add1_sub1(to: &mut [i16], from: &[i16], a: &[i16], s: &[i16]) {
             let n = to.len().min(from.len()).min(a.len()).min(s.len());
-            let (pt, pf, pa, ps) = (to.as_mut_ptr(), from.as_ptr(), a.as_ptr(), s.as_ptr());
-            let mut i = 0;
-            while i + 32 <= n {
-                // SAFETY: i + 32 <= n; `to` nie zachodzi na wejścia (osobne pożyczki).
+            let (mut pt, mut pf, mut pa, mut ps) =
+                (to.as_mut_ptr(), from.as_ptr(), a.as_ptr(), s.as_ptr());
+            let mut i = 0usize;
+            if n >= 32 {
+                let cnt = n / 32;
+                i = cnt * 32;
+                // SAFETY: cnt * 32 <= n; `to` nie zachodzi na wejścia (osobne pożyczki).
                 unsafe {
-                    let v0 = vaddq_s16(vld1q_s16(pf.add(i)), vld1q_s16(pa.add(i)));
-                    let v1 = vaddq_s16(vld1q_s16(pf.add(i + 8)), vld1q_s16(pa.add(i + 8)));
-                    let v2 = vaddq_s16(vld1q_s16(pf.add(i + 16)), vld1q_s16(pa.add(i + 16)));
-                    let v3 = vaddq_s16(vld1q_s16(pf.add(i + 24)), vld1q_s16(pa.add(i + 24)));
-                    vst1q_s16(pt.add(i), vsubq_s16(v0, vld1q_s16(ps.add(i))));
-                    vst1q_s16(pt.add(i + 8), vsubq_s16(v1, vld1q_s16(ps.add(i + 8))));
-                    vst1q_s16(pt.add(i + 16), vsubq_s16(v2, vld1q_s16(ps.add(i + 16))));
-                    vst1q_s16(pt.add(i + 24), vsubq_s16(v3, vld1q_s16(ps.add(i + 24))));
+                    std::arch::asm!(
+                        "2:",
+                        "ldp q16, q17, [{pf}], #32",
+                        "ldp q18, q19, [{pa}], #32",
+                        "ldp q20, q21, [{ps}], #32",
+                        "ldp q22, q23, [{pf}], #32",
+                        "ldp q24, q25, [{pa}], #32",
+                        "ldp q26, q27, [{ps}], #32",
+                        "add v16.8h, v16.8h, v18.8h",
+                        "add v17.8h, v17.8h, v19.8h",
+                        "add v22.8h, v22.8h, v24.8h",
+                        "add v23.8h, v23.8h, v25.8h",
+                        "sub v16.8h, v16.8h, v20.8h",
+                        "sub v17.8h, v17.8h, v21.8h",
+                        "sub v22.8h, v22.8h, v26.8h",
+                        "sub v23.8h, v23.8h, v27.8h",
+                        "stp q16, q17, [{pt}], #32",
+                        "stp q22, q23, [{pt}], #32",
+                        "subs {cnt}, {cnt}, #1",
+                        "b.ne 2b",
+                        pt = inout(reg) pt,
+                        pf = inout(reg) pf,
+                        pa = inout(reg) pa,
+                        ps = inout(reg) ps,
+                        cnt = inout(reg) cnt => _,
+                        out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                        out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                        out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                        options(nostack),
+                    );
                 }
-                i += 32;
             }
             while i + 8 <= n {
                 // SAFETY: i + 8 <= n; `to` nie zachodzi na wejścia (osobne pożyczki).
                 unsafe {
-                    let v = vaddq_s16(vld1q_s16(pf.add(i)), vld1q_s16(pa.add(i)));
-                    vst1q_s16(pt.add(i), vsubq_s16(v, vld1q_s16(ps.add(i))));
+                    let v = vaddq_s16(vld1q_s16(pf), vld1q_s16(pa));
+                    vst1q_s16(pt, vsubq_s16(v, vld1q_s16(ps)));
+                    pt = pt.add(8);
+                    pf = pf.add(8);
+                    pa = pa.add(8);
+                    ps = ps.add(8);
                 }
                 i += 8;
             }
@@ -4256,40 +4664,300 @@ __pznn_v3_l1_block8_asm:
                 .min(a.len())
                 .min(s1.len())
                 .min(s2.len());
-            let (pt, pf, pa) = (to.as_mut_ptr(), from.as_ptr(), a.as_ptr());
-            let (ps1, ps2) = (s1.as_ptr(), s2.as_ptr());
-            let mut i = 0;
-            while i + 32 <= n {
-                // SAFETY: i + 32 <= n; `to` nie zachodzi na wejścia (osobne pożyczki).
+            let (mut pt, mut pf, mut pa) = (to.as_mut_ptr(), from.as_ptr(), a.as_ptr());
+            let (mut ps1, mut ps2) = (s1.as_ptr(), s2.as_ptr());
+            let mut i = 0usize;
+            if n >= 32 {
+                let cnt = n / 32;
+                i = cnt * 32;
+                // SAFETY: cnt * 32 <= n; `to` nie zachodzi na wejścia (osobne pożyczki).
                 unsafe {
-                    let v0 = vaddq_s16(vld1q_s16(pf.add(i)), vld1q_s16(pa.add(i)));
-                    let v1 = vaddq_s16(vld1q_s16(pf.add(i + 8)), vld1q_s16(pa.add(i + 8)));
-                    let s0 = vaddq_s16(vld1q_s16(ps1.add(i)), vld1q_s16(ps2.add(i)));
-                    let s1v = vaddq_s16(vld1q_s16(ps1.add(i + 8)), vld1q_s16(ps2.add(i + 8)));
-                    vst1q_s16(pt.add(i), vsubq_s16(v0, s0));
-                    vst1q_s16(pt.add(i + 8), vsubq_s16(v1, s1v));
-
-                    let v2 = vaddq_s16(vld1q_s16(pf.add(i + 16)), vld1q_s16(pa.add(i + 16)));
-                    let v3 = vaddq_s16(vld1q_s16(pf.add(i + 24)), vld1q_s16(pa.add(i + 24)));
-                    let s2v = vaddq_s16(vld1q_s16(ps1.add(i + 16)), vld1q_s16(ps2.add(i + 16)));
-                    let s3 = vaddq_s16(vld1q_s16(ps1.add(i + 24)), vld1q_s16(ps2.add(i + 24)));
-                    vst1q_s16(pt.add(i + 16), vsubq_s16(v2, s2v));
-                    vst1q_s16(pt.add(i + 24), vsubq_s16(v3, s3));
+                    std::arch::asm!(
+                        "2:",
+                        "ldp q16, q17, [{pf}], #32",
+                        "ldp q18, q19, [{pa}], #32",
+                        "ldp q20, q21, [{ps1}], #32",
+                        "ldp q22, q23, [{ps2}], #32",
+                        "add v16.8h, v16.8h, v18.8h",
+                        "add v17.8h, v17.8h, v19.8h",
+                        "add v20.8h, v20.8h, v22.8h",
+                        "add v21.8h, v21.8h, v23.8h",
+                        "sub v16.8h, v16.8h, v20.8h",
+                        "sub v17.8h, v17.8h, v21.8h",
+                        "stp q16, q17, [{pt}], #32",
+                        "ldp q24, q25, [{pf}], #32",
+                        "ldp q26, q27, [{pa}], #32",
+                        "ldp q28, q29, [{ps1}], #32",
+                        "ldp q30, q31, [{ps2}], #32",
+                        "add v24.8h, v24.8h, v26.8h",
+                        "add v25.8h, v25.8h, v27.8h",
+                        "add v28.8h, v28.8h, v30.8h",
+                        "add v29.8h, v29.8h, v31.8h",
+                        "sub v24.8h, v24.8h, v28.8h",
+                        "sub v25.8h, v25.8h, v29.8h",
+                        "stp q24, q25, [{pt}], #32",
+                        "subs {cnt}, {cnt}, #1",
+                        "b.ne 2b",
+                        pt = inout(reg) pt,
+                        pf = inout(reg) pf,
+                        pa = inout(reg) pa,
+                        ps1 = inout(reg) ps1,
+                        ps2 = inout(reg) ps2,
+                        cnt = inout(reg) cnt => _,
+                        out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                        out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                        out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                        out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+                        options(nostack),
+                    );
                 }
-                i += 32;
             }
             while i + 8 <= n {
                 // SAFETY: i + 8 <= n.
                 unsafe {
-                    let v = vaddq_s16(vld1q_s16(pf.add(i)), vld1q_s16(pa.add(i)));
-                    let s = vaddq_s16(vld1q_s16(ps1.add(i)), vld1q_s16(ps2.add(i)));
-                    vst1q_s16(pt.add(i), vsubq_s16(v, s));
+                    let v = vaddq_s16(vld1q_s16(pf), vld1q_s16(pa));
+                    let s = vaddq_s16(vld1q_s16(ps1), vld1q_s16(ps2));
+                    vst1q_s16(pt, vsubq_s16(v, s));
+                    pt = pt.add(8);
+                    pf = pf.add(8);
+                    pa = pa.add(8);
+                    ps1 = ps1.add(8);
+                    ps2 = ps2.add(8);
                 }
                 i += 8;
             }
             if i < n {
                 super::add1_sub2_impl(&mut to[i..n], &from[i..n], &a[i..n], &s1[i..n], &s2[i..n]);
             }
+        }
+
+        /// Fuzja `to = from + a - s` oraz `Σ clamp(to[i]) * clamp(to[i + half]) * w[i]`
+        /// dla jednej perspektywy (`half % 16 == 0`, `16 <= half <= 2048`).
+        #[target_feature(enable = "neon")]
+        pub fn add1_sub1_and_pairwise_dot_one(
+            to: &mut [i16],
+            from: &[i16],
+            a: &[i16],
+            s: &[i16],
+            w: &[i16],
+            qa: i32,
+        ) -> i64 {
+            let half = to.len() / 2;
+            debug_assert!(
+                to.len() == 2 * half
+                    && from.len() >= 2 * half
+                    && a.len() >= 2 * half
+                    && s.len() >= 2 * half
+                    && w.len() >= half
+                    && half >= 16
+                    && half.is_multiple_of(16)
+                    && half <= 2048
+            );
+            let pt_lo = to.as_mut_ptr();
+            let pt_hi = unsafe { pt_lo.add(half) };
+            let pf_lo = from.as_ptr();
+            let pf_hi = unsafe { pf_lo.add(half) };
+            let pa_lo = a.as_ptr();
+            let pa_hi = unsafe { pa_lo.add(half) };
+            let ps_lo = s.as_ptr();
+            let ps_hi = unsafe { ps_lo.add(half) };
+            let pw = w.as_ptr();
+            let cnt = half / 16;
+            let top = qa.clamp(0, 255) as u32;
+            let out: i64;
+            // SAFETY: jak w `avx2::add1_sub1_and_pairwise_dot_one`; używa tylko caller-saved v0..v6 i v16..v29.
+            unsafe {
+                std::arch::asm!(
+                    "movi v0.8h, #0",
+                    "dup v1.8h, {top:w}",
+                    "movi v2.4s, #0",
+                    "movi v3.4s, #0",
+                    "movi v4.4s, #0",
+                    "movi v5.4s, #0",
+                    "2:",
+                    "ldp q16, q17, [{pf_lo}], #32",
+                    "ldp q18, q19, [{pa_lo}], #32",
+                    "ldp q20, q21, [{ps_lo}], #32",
+                    "add v16.8h, v16.8h, v18.8h",
+                    "add v17.8h, v17.8h, v19.8h",
+                    "sub v16.8h, v16.8h, v20.8h",
+                    "sub v17.8h, v17.8h, v21.8h",
+                    "stp q16, q17, [{pt_lo}], #32",
+                    "ldp q22, q23, [{pf_hi}], #32",
+                    "ldp q24, q25, [{pa_hi}], #32",
+                    "ldp q26, q27, [{ps_hi}], #32",
+                    "add v22.8h, v22.8h, v24.8h",
+                    "add v23.8h, v23.8h, v25.8h",
+                    "sub v22.8h, v22.8h, v26.8h",
+                    "sub v23.8h, v23.8h, v27.8h",
+                    "stp q22, q23, [{pt_hi}], #32",
+                    "ldp q28, q29, [{pw}], #32",
+                    "smax v16.8h, v16.8h, v0.8h",
+                    "smin v16.8h, v16.8h, v1.8h",
+                    "smax v17.8h, v17.8h, v0.8h",
+                    "smin v17.8h, v17.8h, v1.8h",
+                    "smax v22.8h, v22.8h, v0.8h",
+                    "smin v22.8h, v22.8h, v1.8h",
+                    "smax v23.8h, v23.8h, v0.8h",
+                    "smin v23.8h, v23.8h, v1.8h",
+                    "mul v22.8h, v22.8h, v28.8h",
+                    "mul v23.8h, v23.8h, v29.8h",
+                    "smlal v2.4s, v16.4h, v22.4h",
+                    "smlal2 v3.4s, v16.8h, v22.8h",
+                    "smlal v4.4s, v17.4h, v23.4h",
+                    "smlal2 v5.4s, v17.8h, v23.8h",
+                    "subs {cnt}, {cnt}, #1",
+                    "b.ne 2b",
+                    "movi v6.2d, #0",
+                    "sadalp v6.2d, v2.4s",
+                    "sadalp v6.2d, v3.4s",
+                    "sadalp v6.2d, v4.4s",
+                    "sadalp v6.2d, v5.4s",
+                    "addp d6, v6.2d",
+                    "fmov {out}, d6",
+                    pt_lo = inout(reg) pt_lo => _,
+                    pt_hi = inout(reg) pt_hi => _,
+                    pf_lo = inout(reg) pf_lo => _,
+                    pf_hi = inout(reg) pf_hi => _,
+                    pa_lo = inout(reg) pa_lo => _,
+                    pa_hi = inout(reg) pa_hi => _,
+                    ps_lo = inout(reg) ps_lo => _,
+                    ps_hi = inout(reg) ps_hi => _,
+                    pw = inout(reg) pw => _,
+                    cnt = inout(reg) cnt => _,
+                    top = in(reg) top,
+                    out = out(reg) out,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                    out("v4") _, out("v5") _, out("v6") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                    out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                    out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                    out("v28") _, out("v29") _,
+                    options(nostack),
+                );
+            }
+            out
+        }
+
+        /// Fuzja `to = from + a - s1 - s2` oraz `Σ clamp(to[i]) * clamp(to[i + half]) * w[i]`
+        /// dla jednej perspektywy (`half % 16 == 0`, `16 <= half <= 2048`).
+        #[target_feature(enable = "neon")]
+        #[allow(clippy::too_many_arguments)]
+        pub fn add1_sub2_and_pairwise_dot_one(
+            to: &mut [i16],
+            from: &[i16],
+            a: &[i16],
+            s1: &[i16],
+            s2: &[i16],
+            w: &[i16],
+            qa: i32,
+        ) -> i64 {
+            let half = to.len() / 2;
+            debug_assert!(
+                to.len() == 2 * half
+                    && from.len() >= 2 * half
+                    && a.len() >= 2 * half
+                    && s1.len() >= 2 * half
+                    && s2.len() >= 2 * half
+                    && w.len() >= half
+                    && half >= 16
+                    && half.is_multiple_of(16)
+                    && half <= 2048
+            );
+            let pt_lo = to.as_mut_ptr();
+            let pt_hi = unsafe { pt_lo.add(half) };
+            let pf_lo = from.as_ptr();
+            let pf_hi = unsafe { pf_lo.add(half) };
+            let pa_lo = a.as_ptr();
+            let pa_hi = unsafe { pa_lo.add(half) };
+            let ps1_lo = s1.as_ptr();
+            let ps1_hi = unsafe { ps1_lo.add(half) };
+            let ps2_lo = s2.as_ptr();
+            let ps2_hi = unsafe { ps2_lo.add(half) };
+            let pw = w.as_ptr();
+            let cnt = half / 16;
+            let top = qa.clamp(0, 255) as u32;
+            let out: i64;
+            // SAFETY: jak w `add1_sub1_and_pairwise_dot_one`.
+            unsafe {
+                std::arch::asm!(
+                    "movi v0.8h, #0",
+                    "dup v1.8h, {top:w}",
+                    "movi v2.4s, #0",
+                    "movi v3.4s, #0",
+                    "movi v4.4s, #0",
+                    "movi v5.4s, #0",
+                    "2:",
+                    "ldp q16, q17, [{pf_lo}], #32",
+                    "ldp q18, q19, [{pa_lo}], #32",
+                    "ldp q20, q21, [{ps1_lo}], #32",
+                    "add v16.8h, v16.8h, v18.8h",
+                    "add v17.8h, v17.8h, v19.8h",
+                    "ldp q18, q19, [{ps2_lo}], #32",
+                    "sub v16.8h, v16.8h, v20.8h",
+                    "sub v17.8h, v17.8h, v21.8h",
+                    "sub v16.8h, v16.8h, v18.8h",
+                    "sub v17.8h, v17.8h, v19.8h",
+                    "stp q16, q17, [{pt_lo}], #32",
+                    "ldp q22, q23, [{pf_hi}], #32",
+                    "ldp q24, q25, [{pa_hi}], #32",
+                    "ldp q26, q27, [{ps1_hi}], #32",
+                    "add v22.8h, v22.8h, v24.8h",
+                    "add v23.8h, v23.8h, v25.8h",
+                    "ldp q24, q25, [{ps2_hi}], #32",
+                    "sub v22.8h, v22.8h, v26.8h",
+                    "sub v23.8h, v23.8h, v27.8h",
+                    "sub v22.8h, v22.8h, v24.8h",
+                    "sub v23.8h, v23.8h, v25.8h",
+                    "stp q22, q23, [{pt_hi}], #32",
+                    "ldp q28, q29, [{pw}], #32",
+                    "smax v16.8h, v16.8h, v0.8h",
+                    "smin v16.8h, v16.8h, v1.8h",
+                    "smax v17.8h, v17.8h, v0.8h",
+                    "smin v17.8h, v17.8h, v1.8h",
+                    "smax v22.8h, v22.8h, v0.8h",
+                    "smin v22.8h, v22.8h, v1.8h",
+                    "smax v23.8h, v23.8h, v0.8h",
+                    "smin v23.8h, v23.8h, v1.8h",
+                    "mul v22.8h, v22.8h, v28.8h",
+                    "mul v23.8h, v23.8h, v29.8h",
+                    "smlal v2.4s, v16.4h, v22.4h",
+                    "smlal2 v3.4s, v16.8h, v22.8h",
+                    "smlal v4.4s, v17.4h, v23.4h",
+                    "smlal2 v5.4s, v17.8h, v23.8h",
+                    "subs {cnt}, {cnt}, #1",
+                    "b.ne 2b",
+                    "movi v6.2d, #0",
+                    "sadalp v6.2d, v2.4s",
+                    "sadalp v6.2d, v3.4s",
+                    "sadalp v6.2d, v4.4s",
+                    "sadalp v6.2d, v5.4s",
+                    "addp d6, v6.2d",
+                    "fmov {out}, d6",
+                    pt_lo = inout(reg) pt_lo => _,
+                    pt_hi = inout(reg) pt_hi => _,
+                    pf_lo = inout(reg) pf_lo => _,
+                    pf_hi = inout(reg) pf_hi => _,
+                    pa_lo = inout(reg) pa_lo => _,
+                    pa_hi = inout(reg) pa_hi => _,
+                    ps1_lo = inout(reg) ps1_lo => _,
+                    ps1_hi = inout(reg) ps1_hi => _,
+                    ps2_lo = inout(reg) ps2_lo => _,
+                    ps2_hi = inout(reg) ps2_hi => _,
+                    pw = inout(reg) pw => _,
+                    cnt = inout(reg) cnt => _,
+                    top = in(reg) top,
+                    out = out(reg) out,
+                    out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                    out("v4") _, out("v5") _, out("v6") _,
+                    out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                    out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                    out("v24") _, out("v25") _, out("v26") _, out("v27") _,
+                    out("v28") _, out("v29") _,
+                    options(nostack),
+                );
+            }
+            out
         }
 
         #[target_feature(enable = "neon")]
@@ -4754,8 +5422,14 @@ __pznn_v3_l1_block8_asm:
         }
     }
 
-    /// Czy używać wersji NEON (aarch64; sprawdzane raz, `POTATOZERO_BEZ_SIMD=1` wyłącza).
-    #[cfg(target_arch = "aarch64")]
+    /// Czy używać wersji NEON (aarch64; stała `true` w release, w testach `POTATOZERO_BEZ_SIMD=1` wyłącza).
+    #[cfg(all(target_arch = "aarch64", not(test)))]
+    #[inline(always)]
+    pub fn neon() -> bool {
+        true
+    }
+
+    #[cfg(all(target_arch = "aarch64", test))]
     #[inline]
     pub fn neon() -> bool {
         use std::sync::atomic::{AtomicU8, Ordering};
@@ -4783,8 +5457,15 @@ __pznn_v3_l1_block8_asm:
         avx2() || neon()
     }
 
-    /// Czy używać wersji AVX2 (sprawdzane raz; `POTATOZERO_BEZ_SIMD=1` wyłącza, do testów).
-    #[cfg(target_arch = "x86_64")]
+    /// Czy używać wersji AVX2 (stała `true` w release z `-C target-feature=+avx2` / `native`).
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(test)))]
+    #[inline(always)]
+    pub fn avx2() -> bool {
+        true
+    }
+
+    /// Wersja runtime dla buildów bez statycznego AVX2 oraz testów (`POTATOZERO_BEZ_SIMD=1`).
+    #[cfg(all(target_arch = "x86_64", any(not(target_feature = "avx2"), test)))]
     #[inline]
     pub fn avx2() -> bool {
         use std::sync::atomic::{AtomicU8, Ordering};
@@ -5239,6 +5920,57 @@ __pznn_v3_l1_block8_asm:
 
     /// `to = base + Σ rows` modulo 2^16 (długości przycinane do najkrótszej).
     #[inline]
+    pub fn add1_sub1_and_pairwise_dot_one(
+        to: &mut [i16],
+        from: &[i16],
+        a: &[i16],
+        s: &[i16],
+        w: &[i16],
+        qa: i32,
+    ) -> i64 {
+        #[cfg(target_arch = "x86_64")]
+        if avx2() {
+            // SAFETY: procesor ma AVX2; `AccStack::evaluate` gwarantuje `half % 32 == 0` i `<= 2048`.
+            return unsafe { avx2::add1_sub1_and_pairwise_dot_one(to, from, a, s, w, qa) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if neon() {
+            // SAFETY: NEON jest obowiązkowy na aarch64.
+            return unsafe { neon::add1_sub1_and_pairwise_dot_one(to, from, a, s, w, qa) };
+        }
+        add1_sub1_impl(to, from, a, s);
+        let h2 = to.len() / 2;
+        pairwise_dot_small_impl(&to[..h2], &to[h2..], w, qa)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn add1_sub2_and_pairwise_dot_one(
+        to: &mut [i16],
+        from: &[i16],
+        a: &[i16],
+        s1: &[i16],
+        s2: &[i16],
+        w: &[i16],
+        qa: i32,
+    ) -> i64 {
+        #[cfg(target_arch = "x86_64")]
+        if avx2() {
+            // SAFETY: procesor ma AVX2; `AccStack::evaluate` gwarantuje `half % 32 == 0` i `<= 2048`.
+            return unsafe { avx2::add1_sub2_and_pairwise_dot_one(to, from, a, s1, s2, w, qa) };
+        }
+        #[cfg(target_arch = "aarch64")]
+        if neon() {
+            // SAFETY: NEON jest obowiązkowy na aarch64.
+            return unsafe { neon::add1_sub2_and_pairwise_dot_one(to, from, a, s1, s2, w, qa) };
+        }
+        add1_sub2_impl(to, from, a, s1, s2);
+        let h2 = to.len() / 2;
+        pairwise_dot_small_impl(&to[..h2], &to[h2..], w, qa)
+    }
+
+    /// `to = base + Σ rows` modulo 2^16 (długości przycinane do najkrótszej).
+    #[inline]
     pub fn sum_rows(to: &mut [i16], base: &[i16], rows: &[&[i16]]) {
         #[cfg(target_arch = "x86_64")]
         if avx2() {
@@ -5470,6 +6202,65 @@ __pznn_v3_l1_block8_asm:
                         want,
                         "extreme n={n} w={wval}"
                     );
+                }
+            }
+        }
+
+        #[test]
+        fn fused_add_sub_and_pairwise_matches_reference() {
+            for h in [64usize, 256, 1024, 2048] {
+                let half = h / 2;
+                let from = data(h, 11 + h as u64);
+                let a = data(h, 23 + h as u64);
+                let s1 = data(h, 37 + h as u64);
+                let s2 = data(h, 53 + h as u64);
+                let w = small_w(half, 71 + h as u64);
+                for qa in [0, 1, 181, 255] {
+                    let mut want_buf = vec![0i16; h];
+                    add1_sub1_impl(&mut want_buf, &from, &a, &s1);
+                    let want =
+                        pairwise_dot_small_impl(&want_buf[..half], &want_buf[half..], &w, qa);
+                    let mut got_buf = vec![0i16; h];
+                    let got = add1_sub1_and_pairwise_dot_one(&mut got_buf, &from, &a, &s1, &w, qa);
+                    assert_eq!(got_buf, want_buf, "fused1 buf H={h}");
+                    assert_eq!(got, want, "fused1 dot H={h} qa={qa}");
+
+                    add1_sub2_impl(&mut want_buf, &from, &a, &s1, &s2);
+                    let want2 =
+                        pairwise_dot_small_impl(&want_buf[..half], &want_buf[half..], &w, qa);
+                    let got2 =
+                        add1_sub2_and_pairwise_dot_one(&mut got_buf, &from, &a, &s1, &s2, &w, qa);
+                    assert_eq!(got_buf, want_buf, "fused2 buf H={h}");
+                    assert_eq!(got2, want2, "fused2 dot H={h} qa={qa}");
+                }
+            }
+            // Skrajne wartości bez przepełnienia i32 dla H = 1024 i 4096.
+            for h in [1024usize, 4096] {
+                let half = h / 2;
+                let from = vec![255i16; h];
+                let zero = vec![0i16; h];
+                let w_pos = vec![127i16; half];
+                let w_neg = vec![-127i16; half];
+                for w in [&w_pos, &w_neg] {
+                    let mut want_buf = vec![0i16; h];
+                    add1_sub1_impl(&mut want_buf, &from, &zero, &zero);
+                    let want =
+                        pairwise_dot_small_impl(&want_buf[..half], &want_buf[half..], w, 255);
+                    let mut got_buf = vec![0i16; h];
+                    let got =
+                        add1_sub1_and_pairwise_dot_one(&mut got_buf, &from, &zero, &zero, w, 255);
+                    assert_eq!(got_buf, want_buf, "fused1 extreme H={h}");
+                    assert_eq!(got, want, "fused1 extreme dot H={h}");
+                    let got2 = add1_sub2_and_pairwise_dot_one(
+                        &mut got_buf,
+                        &from,
+                        &zero,
+                        &zero,
+                        &zero,
+                        w,
+                        255,
+                    );
+                    assert_eq!(got2, want, "fused2 extreme dot H={h}");
                 }
             }
         }
@@ -6157,6 +6948,75 @@ __pznn_v3_l1_block8_asm:
                         assert_eq!(got, want, "pw_pair extreme n={n}");
                     }
                 }
+                // Bezpośrednie testy inline ASM fuzji add/sub + pairwise_dot na aarch64.
+                for h in [64usize, 256, 1024, 2048, 4096] {
+                    let half = h / 2;
+                    let from = data(h, 11 + h as u64);
+                    let a = data(h, 23 + h as u64);
+                    let s1 = data(h, 37 + h as u64);
+                    let s2 = data(h, 53 + h as u64);
+                    let w = small_w(half, 71 + h as u64);
+                    for qa in [0, 1, 181, 255] {
+                        let mut want_buf = vec![0i16; h];
+                        add1_sub1_impl(&mut want_buf, &from, &a, &s1);
+                        let want =
+                            pairwise_dot_small_impl(&want_buf[..half], &want_buf[half..], &w, qa);
+                        let mut got_buf = vec![0i16; h];
+                        // SAFETY: NEON jest obowiązkowy na aarch64.
+                        let got = unsafe {
+                            neon::add1_sub1_and_pairwise_dot_one(
+                                &mut got_buf,
+                                &from,
+                                &a,
+                                &s1,
+                                &w,
+                                qa,
+                            )
+                        };
+                        assert_eq!(got_buf, want_buf, "neon fused1 buf H={h}");
+                        assert_eq!(got, want, "neon fused1 dot H={h} qa={qa}");
+
+                        add1_sub2_impl(&mut want_buf, &from, &a, &s1, &s2);
+                        let want2 =
+                            pairwise_dot_small_impl(&want_buf[..half], &want_buf[half..], &w, qa);
+                        // SAFETY: NEON jest obowiązkowy na aarch64.
+                        let got2 = unsafe {
+                            neon::add1_sub2_and_pairwise_dot_one(
+                                &mut got_buf,
+                                &from,
+                                &a,
+                                &s1,
+                                &s2,
+                                &w,
+                                qa,
+                            )
+                        };
+                        assert_eq!(got_buf, want_buf, "neon fused2 buf H={h}");
+                        assert_eq!(got2, want2, "neon fused2 dot H={h} qa={qa}");
+                    }
+                }
+                for h in [1024usize, 4096] {
+                    let half = h / 2;
+                    let from = vec![255i16; h];
+                    let zero = vec![0i16; h];
+                    for wval in [127i16, -127] {
+                        let w = vec![wval; half];
+                        let want = pairwise_dot_small_impl(&from[..half], &from[half..], &w, 255);
+                        let mut got_buf = vec![0i16; h];
+                        // SAFETY: NEON jest obowiązkowy na aarch64.
+                        let got = unsafe {
+                            neon::add1_sub1_and_pairwise_dot_one(
+                                &mut got_buf,
+                                &from,
+                                &zero,
+                                &zero,
+                                &w,
+                                255,
+                            )
+                        };
+                        assert_eq!(got, want, "neon fused1 extreme H={h} w={wval}");
+                    }
+                }
             }
 
             #[test]
@@ -6675,7 +7535,7 @@ mod tests {
                     ];
                     acc.apply(ply, &d, &net);
                     assert_eq!(
-                        acc.computed[ply + 1],
+                        acc.meta[ply + 1].computed,
                         [false, false],
                         "apply nie może liczyć akumulatora"
                     );
@@ -6730,7 +7590,7 @@ mod tests {
             let root_eval = acc.evaluate(0, pos.side_to_move(), &net);
             // Ruch zerowy: copy_up i ocena na ply 1.
             acc.copy_up(0);
-            assert_eq!(acc.computed[1], [false, false]);
+            assert_eq!(acc.meta[1].computed, [false, false]);
             fresh.refresh(0, &pos, &net);
             assert_eq!(
                 acc.evaluate(1, pos.side_to_move(), &net),
@@ -7424,7 +8284,7 @@ mod tests {
         // Ruch zerowy współdzieli sloty obu perspektyw bez kopiowania.
         acc.copy_up(0);
         acc.update(1, &net);
-        assert_eq!(acc.slot[1], acc.slot[0]);
+        assert_eq!(acc.meta[1].slot, acc.meta[0].slot);
         assert_eq!(acc.get(1, Color::White), acc.get(0, Color::White));
         assert_eq!(acc.get(1, Color::Black), acc.get(0, Color::Black));
 

@@ -64,7 +64,22 @@ struct Entry {
     offset: usize,
 }
 
-fn build(dirs: &[(i32, i32); 4], rng: &mut Rng) -> (Vec<Entry>, Vec<u64>) {
+/// Softwarowe `PEXT` (wykorzystywane przy kompilacji dla x86_64 z BMI2).
+fn pext_sw(val: u64, mut mask: u64) -> usize {
+    let mut res = 0u64;
+    let mut bit = 1u64;
+    while mask != 0 {
+        let lsb = mask.isolate_lowest_one();
+        if val & lsb != 0 {
+            res |= bit;
+        }
+        mask ^= lsb;
+        bit <<= 1;
+    }
+    res as usize
+}
+
+fn build(dirs: &[(i32, i32); 4], rng: &mut Rng, use_pext: bool) -> (Vec<Entry>, Vec<u64>) {
     let mut entries = Vec::with_capacity(64);
     let mut table = Vec::new();
     for sq in 0..64 {
@@ -80,6 +95,20 @@ fn build(dirs: &[(i32, i32); 4], rng: &mut Rng) -> (Vec<Entry>, Vec<u64>) {
             if subset == 0 {
                 break;
             }
+        }
+        let offset = table.len();
+        table.resize(offset + size, 0);
+        if use_pext {
+            for &(occ, att) in &occs {
+                table[offset + pext_sw(occ, mask)] = att;
+            }
+            entries.push(Entry {
+                mask,
+                magic: 0,
+                shift: 0,
+                offset,
+            });
+            continue;
         }
         let shift = 64 - bits;
         let mut slots = vec![0u64; size];
@@ -102,8 +131,6 @@ fn build(dirs: &[(i32, i32); 4], rng: &mut Rng) -> (Vec<Entry>, Vec<u64>) {
             }
             break magic;
         };
-        let offset = table.len();
-        table.resize(offset + size, 0);
         for &(occ, att) in &occs {
             table[offset + (occ.wrapping_mul(magic) >> shift) as usize] = att;
         }
@@ -146,9 +173,16 @@ fn emit(out: &mut String, name: &str, entries: &[Entry], table: &[u64]) {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_ARCH");
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_FEATURE");
+    let use_pext = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+        && env::var("CARGO_CFG_TARGET_FEATURE")
+            .unwrap_or_default()
+            .split(',')
+            .any(|f| f == "bmi2");
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let (rook, rook_table) = build(&ROOK_DIRS, &mut rng);
-    let (bishop, bishop_table) = build(&BISHOP_DIRS, &mut rng);
+    let (rook, rook_table) = build(&ROOK_DIRS, &mut rng, use_pext);
+    let (bishop, bishop_table) = build(&BISHOP_DIRS, &mut rng, use_pext);
     let mut out = String::new();
     out.push_str("// Wygenerowane przez build.rs — nie edytować.\n");
     emit(&mut out, "ROOK", &rook, &rook_table);

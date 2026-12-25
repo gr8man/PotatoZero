@@ -8,10 +8,12 @@
 
 use crate::attacks::{
     Squares, aligned, attacks, between, bishop_attacks, bishop_pseudo_attacks, king_attacks,
-    knight_attacks, lsb, more_than_one, pawn_attacks, rook_attacks, rook_pseudo_attacks,
+    knight_attacks, lsb, more_than_one, pawn_attacks, pawn_attacks_bb, rook_attacks,
+    rook_pseudo_attacks,
 };
 use crate::types::{Bitboard, Color, Move, MoveKind, Piece, PieceType, Square};
 use crate::zobrist::{KEYS, piece_key};
+use std::mem::MaybeUninit;
 
 /// Prawa roszady: bit `kolor * 2 + strona` (strona 0 = królewska, 1 = hetmańska).
 pub const WHITE_OO: u8 = 1;
@@ -39,13 +41,7 @@ pub struct StateInfo {
     pub plies_from_null: u16,
     pub captured: Option<Piece>,
     pub checkers: Bitboard,
-    /// Bierki (obu kolorów) zasłaniające króla koloru `c` przed figurą dalekosiężną.
-    pub blockers: [Bitboard; 2],
-    /// Figury przeciwnika wiążące bierki przy królu koloru `c`.
-    pub pinners: [Bitboard; 2],
-    /// Pola, z których figura danego typu strony na ruchu szachuje króla przeciwnika.
-    pub check_squares: [Bitboard; 6],
-    /// Czy `blockers`, `pinners` i `check_squares` zostały już policzone dla tego stanu.
+    /// Czy `CheckInfo` dla tego stanu zostało już policzone.
     pub check_info_ready: bool,
     /// 0: brak; > 0: odległość do poprzedniego wystąpienia; < 0: to już trzecie wystąpienie.
     pub repetition: i32,
@@ -65,9 +61,6 @@ impl StateInfo {
         plies_from_null: 0,
         captured: None,
         checkers: 0,
-        blockers: [0; 2],
-        pinners: [0; 2],
-        check_squares: [0; 6],
         check_info_ready: false,
         repetition: 0,
         last_move: Move::NONE,
@@ -75,7 +68,111 @@ impl StateInfo {
     };
 }
 
-#[derive(Clone, PartialEq, Eq)]
+/// Zimne dane wyliczane leniwie (`blockers`, `pinners`, `check_squares`). Trzymane na
+/// osobnym stosie, żeby `do_move` nie kopiował i nie zerował ~80 B przy każdym ruchu;
+/// slot jest inicjalizowany dopiero w `compute_check_info`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckInfo {
+    /// Bierki (obu kolorów) zasłaniające króla koloru `c` przed figurą dalekosiężną.
+    pub blockers: [Bitboard; 2],
+    /// Figury przeciwnika wiążące bierki przy królu koloru `c`.
+    pub pinners: [Bitboard; 2],
+    /// Pola, z których figura danego typu strony na ruchu szachuje króla przeciwnika.
+    pub check_squares: [Bitboard; 6],
+}
+
+/// Stos `CheckInfo` z niezainicjalizowanymi slotami: push/pop tylko zmienia długość,
+/// a wartości są zapisywane przy pierwszym `compute_check_info` dla danego stanu.
+struct CheckStack {
+    slots: Vec<MaybeUninit<CheckInfo>>,
+}
+
+#[allow(unsafe_code)]
+impl CheckStack {
+    fn with_len(len: usize) -> CheckStack {
+        let mut stack = CheckStack {
+            slots: Vec::with_capacity(len.max(64)),
+        };
+        unsafe {
+            stack.slots.set_len(len);
+        }
+        stack
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[inline]
+    fn reserve(&mut self, extra: usize) {
+        self.slots.reserve(extra);
+    }
+
+    #[inline]
+    fn push_uninit(&mut self) {
+        let n = self.slots.len();
+        if n == self.slots.capacity() {
+            self.slots.reserve(1);
+        }
+        // SAFETY: `MaybeUninit<CheckInfo>` nie wymaga inicjalizacji; wartość zostanie
+        // zapisana przez `write_last` przed ustawieniem `check_info_ready`.
+        unsafe {
+            self.slots.set_len(n + 1);
+        }
+    }
+
+    #[inline]
+    fn pop(&mut self) {
+        let n = self.slots.len();
+        debug_assert!(n > 0);
+        // SAFETY: `MaybeUninit<CheckInfo>` nie ma destruktora; zwalniamy tylko slot.
+        unsafe {
+            self.slots.set_len(n - 1);
+        }
+    }
+
+    #[inline]
+    fn write_last(&mut self, info: CheckInfo) {
+        let n = self.slots.len();
+        debug_assert!(n > 0);
+        self.slots[n - 1].write(info);
+    }
+
+    /// # Safety
+    /// Slot `idx` musi być wcześniej zainicjalizowany przez `write_last`.
+    #[inline]
+    fn get_unchecked(&self, idx: usize) -> &CheckInfo {
+        debug_assert!(idx < self.slots.len());
+        // SAFETY: wołane wyłącznie, gdy odpowiadający `StateInfo::check_info_ready`.
+        unsafe { self.slots[idx].assume_init_ref() }
+    }
+
+    fn copy_into(&self, ready: impl Fn(usize) -> bool) -> CheckStack {
+        let mut out = CheckStack {
+            slots: Vec::with_capacity(self.slots.len()),
+        };
+        for i in 0..self.slots.len() {
+            if ready(i) {
+                out.slots.push(MaybeUninit::new(*self.get_unchecked(i)));
+            } else {
+                out.slots.push(MaybeUninit::uninit());
+            }
+        }
+        out
+    }
+}
+
+impl PartialEq for CheckStack {
+    fn eq(&self, other: &Self) -> bool {
+        // Zawartość to cache wyliczany z pozycji; równość pozycji porównuje gorące stany
+        // oraz (w testach) `check_info()` po `ensure_check_info`.
+        self.len() == other.len()
+    }
+}
+impl Eq for CheckStack {}
+
+#[derive(PartialEq, Eq)]
 pub struct Position {
     board: [Option<Piece>; 64],
     by_type: [Bitboard; 6],
@@ -83,6 +180,8 @@ pub struct Position {
     stm: Color,
     game_ply: u32,
     states: Vec<StateInfo>,
+    /// Zimne dane kontrolne per stan (ten sam indeks co `states`).
+    checks: CheckStack,
     /// Klucze stanów (`keys[i] == states[i].key`) w zwartej tablicy: pętla powtórzeń
     /// czyta 8 bajtów na stan zamiast całego `StateInfo`.
     keys: Vec<u64>,
@@ -91,6 +190,29 @@ pub struct Position {
     castling_path: [Bitboard; 4],
     /// Notacja roszad: `true` = król bierze wieżę (Chess960), `false` = król na g/c.
     pub chess960: bool,
+}
+
+impl Clone for Position {
+    fn clone(&self) -> Position {
+        let states = self.states.clone();
+        let checks = self
+            .checks
+            .copy_into(|i| states.get(i).is_some_and(|st| st.check_info_ready));
+        Position {
+            board: self.board,
+            by_type: self.by_type,
+            by_color: self.by_color,
+            stm: self.stm,
+            game_ply: self.game_ply,
+            states,
+            checks,
+            keys: self.keys.clone(),
+            castling_rook: self.castling_rook,
+            castling_mask: self.castling_mask,
+            castling_path: self.castling_path,
+            chess960: self.chess960,
+        }
+    }
 }
 
 impl std::fmt::Debug for Position {
@@ -108,6 +230,7 @@ impl Position {
             stm: Color::White,
             game_ply: 0,
             states: vec![StateInfo::EMPTY],
+            checks: CheckStack::with_len(1),
             keys: vec![0],
             castling_rook: [None; 4],
             castling_mask: [0; 64],
@@ -121,6 +244,19 @@ impl Position {
     #[inline]
     pub fn side_to_move(&self) -> Color {
         self.stm
+    }
+
+    /// Rezerwuje miejsce na stosie stanów na co najmniej `plies` kolejnych półruchów.
+    /// Nie zmienia pozycji; zapobiega reallokacjom `states`/`keys` w drzewie wyszukiwania.
+    pub fn reserve_plies(&mut self, plies: usize) {
+        let need = self.states.len() + plies;
+        if self.states.capacity() < need {
+            self.states.reserve(plies);
+        }
+        if self.keys.capacity() < need {
+            self.keys.reserve(plies);
+        }
+        self.checks.reserve(plies);
     }
 
     #[inline]
@@ -189,6 +325,21 @@ impl Position {
     }
 
     #[inline]
+    pub fn check_info_ready(&self) -> bool {
+        self.state().check_info_ready
+    }
+
+    /// Zimne dane kontrolne bieżącego stanu (ważne po `ensure_check_info`).
+    #[inline]
+    pub fn check_info(&self) -> &CheckInfo {
+        debug_assert!(
+            self.state().check_info_ready,
+            "check_info bez ensure_check_info"
+        );
+        self.checks.get_unchecked(self.checks.len() - 1)
+    }
+
+    #[inline]
     pub fn rule50(&self) -> u16 {
         self.state().rule50
     }
@@ -236,7 +387,7 @@ impl Position {
             self.state().check_info_ready,
             "blockers bez ensure_check_info"
         );
-        self.state().blockers[c.idx()]
+        self.check_info().blockers[c.idx()]
     }
 
     #[inline]
@@ -245,7 +396,7 @@ impl Position {
             self.state().check_info_ready,
             "pinners bez ensure_check_info"
         );
-        self.state().pinners[c.idx()]
+        self.check_info().pinners[c.idx()]
     }
 
     #[inline]
@@ -403,6 +554,31 @@ impl Position {
         cs
     }
 
+    /// Wszystkie pola atakowane przez bierki koloru `c` przy zajętości `occ`.
+    pub(crate) fn attack_map(&self, c: Color, occ: Bitboard) -> Bitboard {
+        use PieceType::*;
+        let pieces = self.pieces_c(c);
+        let mut attacks = pawn_attacks_bb(c, pieces & self.pieces_t(Pawn));
+        for sq in Squares(pieces & self.pieces_t(Knight)) {
+            attacks |= knight_attacks(sq);
+        }
+        for sq in Squares(pieces & (self.pieces_t(Bishop) | self.pieces_t(Queen))) {
+            attacks |= bishop_attacks(sq, occ);
+        }
+        for sq in Squares(pieces & (self.pieces_t(Rook) | self.pieces_t(Queen))) {
+            attacks |= rook_attacks(sq, occ);
+        }
+        attacks |= king_attacks(self.king_sq(c));
+        attacks
+    }
+
+    /// Pola atakowane przez przeciwnika z pominięciem własnego króla (x-ray dla ruchów króla).
+    /// Liczone na żądanie (generator legalny), poza gorącym `CheckInfo` wyszukiwania.
+    pub(crate) fn king_danger(&self) -> Bitboard {
+        let occ = self.occupied() ^ self.pieces_ct(self.stm, PieceType::King);
+        self.attack_map(!self.stm, occ)
+    }
+
     /// Związania (`blockers`/`pinners`) oraz pola szachów (`check_squares`) dla bieżącego stanu.
     fn compute_check_info(&mut self) {
         use PieceType::*;
@@ -412,11 +588,12 @@ impl Position {
         let (bw, pw) = self.slider_blockers(Color::White, occ, rq, bq);
         let (bb, pb) = self.slider_blockers(Color::Black, occ, rq, bq);
         let cs = self.compute_check_squares(!self.stm, occ);
-        let st = self.state_mut();
-        st.blockers = [bw, bb];
-        st.pinners = [pw, pb];
-        st.check_squares = cs;
-        st.check_info_ready = true;
+        self.checks.write_last(CheckInfo {
+            blockers: [bw, bb],
+            pinners: [pw, pb],
+            check_squares: cs,
+        });
+        self.state_mut().check_info_ready = true;
     }
 
     /// Leniwie dopełnia `blockers`, `pinners` i `check_squares`, jeśli ruch był wykonany przez `do_move_lazy`.
@@ -487,10 +664,11 @@ impl Position {
                     prev.check_info_ready,
                     "do_move bez check_info i bez gives_check"
                 );
+                let ci = self.check_info();
                 m.kind() != MoveKind::Normal
                     || piece.kind == PieceType::King
-                    || prev.check_squares[piece.kind.idx()] & to.bb() != 0
-                    || prev.blockers[them.idx()] & from.bb() != 0
+                    || ci.check_squares[piece.kind.idx()] & to.bb() != 0
+                    || ci.blockers[them.idx()] & from.bb() != 0
             }
         };
 
@@ -504,9 +682,6 @@ impl Position {
             plies_from_null: prev.plies_from_null.saturating_add(1),
             captured: None,
             checkers: 0,
-            blockers: [0; 2],
-            pinners: [0; 2],
-            check_squares: [0; 6],
             check_info_ready: false,
             repetition: 0,
             last_move: m,
@@ -573,6 +748,7 @@ impl Position {
         self.stm = them;
         self.game_ply = self.game_ply.saturating_add(1);
         self.states.push(st);
+        self.checks.push_uninit();
         self.keys.push(st.key);
         self.update_checkers(maybe_check);
         if eager_check_info {
@@ -584,6 +760,7 @@ impl Position {
     /// Cofa ruch `m` (musi być ostatnim wykonanym ruchem).
     pub fn undo_move(&mut self, m: Move) {
         let st = self.states.pop().expect("brak ruchu do cofnięcia");
+        self.checks.pop();
         self.keys.pop();
         debug_assert_eq!(st.last_move, m);
         self.stm = !self.stm;
@@ -634,6 +811,7 @@ impl Position {
         debug_assert!(!self.in_check());
         let mut st = *self.state();
         let prev_ready = st.check_info_ready;
+        let prev_ci = prev_ready.then(|| *self.check_info());
         if let Some(ep) = st.ep.take() {
             st.key ^= KEYS.ep_file[ep.file() as usize];
         }
@@ -648,13 +826,17 @@ impl Position {
         st.last_move = Move::NULL;
         self.stm = !self.stm;
         self.states.push(st);
+        self.checks.push_uninit();
         self.keys.push(st.key);
         if eager_check_info {
-            if prev_ready {
+            if let Some(prev_ci) = prev_ci {
                 let cs = self.compute_check_squares(!self.stm, self.occupied());
-                let st_mut = self.state_mut();
-                st_mut.check_squares = cs;
-                st_mut.check_info_ready = true;
+                self.checks.write_last(CheckInfo {
+                    blockers: prev_ci.blockers,
+                    pinners: prev_ci.pinners,
+                    check_squares: cs,
+                });
+                self.state_mut().check_info_ready = true;
             } else {
                 self.compute_check_info();
             }
@@ -663,6 +845,7 @@ impl Position {
 
     pub fn undo_null_move(&mut self) {
         let st = self.states.pop().expect("brak ruchu zerowego do cofnięcia");
+        self.checks.pop();
         self.keys.pop();
         debug_assert_eq!(st.last_move, Move::NULL);
         self.stm = !self.stm;
@@ -675,15 +858,19 @@ impl Position {
         let key = st.key;
         let mut rep = 0;
         if end >= 4 {
-            // keys[n - 1 - i] dla i = 4, 6, ..., end: od najbliższego wstecz.
-            let okno = &self.keys[n - 1 - end..n - 1 - 3];
-            if let Some(j) = okno.iter().rev().step_by(2).position(|&k| k == key) {
-                let i = 4 + 2 * j;
-                rep = if self.state_back(i).repetition != 0 {
-                    -(i as i32)
-                } else {
-                    i as i32
-                };
+            // keys[last - i] dla i = 4, 6, ..., end: od najbliższego wstecz (bez narzutu iteratora).
+            let last = n - 1;
+            let mut i = 4usize;
+            while i <= end {
+                if self.keys[last - i] == key {
+                    rep = if self.state_back(i).repetition != 0 {
+                        -(i as i32)
+                    } else {
+                        i as i32
+                    };
+                    break;
+                }
+                i += 2;
             }
         }
         self.state_mut().repetition = rep;
@@ -809,9 +996,9 @@ impl Position {
             // Zwykły ruch: szach wprost z pola docelowego albo odsłonięty.
             let (from, to) = (m.from(), m.to());
             let pt = self.piece_on(from).expect("brak bierki").kind;
-            let st = self.state();
-            return st.check_squares[pt.idx()] & to.bb() != 0
-                || (st.blockers[(!self.stm).idx()] & from.bb() != 0
+            let ci = self.check_info();
+            return ci.check_squares[pt.idx()] & to.bb() != 0
+                || (ci.blockers[(!self.stm).idx()] & from.bb() != 0
                     && !aligned(from, to, self.king_sq(!self.stm)));
         }
         self.gives_check_slow(m)
@@ -834,7 +1021,9 @@ impl Position {
             let bq = self.pieces_ct(us, Bishop) | self.pieces_ct(us, Queen);
             return rook_attacks(eksq, occ) & rq != 0 || bishop_attacks(eksq, occ) & bq != 0;
         }
-        if self.state().check_squares[pt.idx()] & to.bb() != 0 && m.kind() != MoveKind::Promotion {
+        if self.check_info().check_squares[pt.idx()] & to.bb() != 0
+            && m.kind() != MoveKind::Promotion
+        {
             return true;
         }
         if self.blockers(them) & from.bb() != 0 && !aligned(from, to, eksq) {
@@ -959,5 +1148,29 @@ impl std::fmt::Display for Position {
             write!(f, " {s}")?;
         }
         writeln!(f)
+    }
+}
+
+#[cfg(test)]
+mod reserve_tests {
+    use super::*;
+
+    #[test]
+    fn reserve_plies_grows_storage_without_changing_position() {
+        let mut pos = Position::from_fen(
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        )
+        .unwrap();
+        let before = pos.clone();
+        let (states_len, keys_len) = (pos.states.len(), pos.keys.len());
+        pos.reserve_plies(200);
+        assert!(pos.states.capacity() >= states_len + 200);
+        assert!(pos.keys.capacity() >= keys_len + 200);
+        assert!(pos.checks.slots.capacity() >= states_len + 200);
+        assert_eq!(pos, before);
+        // Ta sama zdolność przy kolejnym wywołaniu (bez reallokacji).
+        let cap = pos.states.capacity();
+        pos.reserve_plies(200);
+        assert_eq!(pos.states.capacity(), cap);
     }
 }

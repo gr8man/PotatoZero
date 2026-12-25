@@ -180,6 +180,114 @@ pub fn evaluate(pos: &Position) -> i32 {
     stm + TEMPO
 }
 
+/// Podstawa oceny „mopup” przeciw samotnemu królowi: powyżej zwykłych ocen NNUE,
+/// ale wyraźnie poniżej matów i wygranych z tablic końcówek.
+const LONE_KING_BASE: i32 = 5000;
+/// Wartości materiału w ocenie mopup (pion, skoczek, goniec, wieża, hetman, król).
+const LONE_KING_VALUE: [i32; 6] = [100, 300, 320, 500, 900, 0];
+/// Pola ciemne (a1 jest ciemne).
+const DARK_SQUARES: u64 = 0xAA55_AA55_AA55_AA55;
+
+/// Ocena (z punktu widzenia strony na ruchu), gdy jedna strona ma **tylko króla**,
+/// a druga ma materiał wystarczający do wymuszenia mata; `None` w pozostałych pozycjach.
+///
+/// Zastępuje surową ocenę sieci, która w K+Q vs K (i podobnych) daje stałe ~+16,
+/// bez premii za spychanie króla na brzeg i zbliżanie własnego króla — przez co
+/// silnik nie ma gradientu postępu i często kończył remisem z reguły 50 ruchów.
+pub fn lone_king(pos: &Position) -> Option<i32> {
+    use PieceType::*;
+    let (w, b) = (
+        pos.pieces_c(Color::White).count_ones(),
+        pos.pieces_c(Color::Black).count_ones(),
+    );
+    let weak = match (w, b) {
+        (1, 1) => return None,
+        (1, _) => Color::White,
+        (_, 1) => Color::Black,
+        _ => return None,
+    };
+    let strong = !weak;
+    let cnt = |pt: PieceType| pos.pieces_ct(strong, pt).count_ones();
+    let (pawns, knights, bishops) = (cnt(Pawn), cnt(Knight), cnt(Bishop));
+    let bishop_set = pos.pieces_ct(strong, Bishop);
+    let both_colours = bishop_set & DARK_SQUARES != 0 && bishop_set & !DARK_SQUARES != 0;
+    // Same piony zostawiamy ocenie NNUE (piony resetują licznik 50 ruchów).
+    let can_mate =
+        cnt(Rook) + cnt(Queen) > 0 || both_colours || (bishops > 0 && knights > 0) || knights >= 3;
+    if !can_mate {
+        return None;
+    }
+    let mut score = LONE_KING_BASE;
+    for pt in [Pawn, Knight, Bishop, Rook, Queen] {
+        score += LONE_KING_VALUE[pt.idx()] * cnt(pt) as i32;
+    }
+    for sq in Squares(pos.pieces_ct(strong, Pawn)) {
+        let advance = if strong == Color::White {
+            i32::from(sq.rank()) - 1
+        } else {
+            6 - i32::from(sq.rank())
+        };
+        score += 20 * advance;
+    }
+    let weak_king = pos.king_sq(weak);
+    let strong_king = pos.king_sq(strong);
+    let (wf, wr) = (i32::from(weak_king.file()), i32::from(weak_king.rank()));
+    let (sf, sr) = (i32::from(strong_king.file()), i32::from(strong_king.rank()));
+    let only_bishop_and_knight =
+        pawns == 0 && knights == 1 && bishops == 1 && cnt(Rook) + cnt(Queen) == 0;
+    score += if only_bishop_and_knight {
+        // Mat z K+G+S tylko w narożniku koloru gońca.
+        let corners = if bishop_set & DARK_SQUARES != 0 {
+            [(0i32, 0i32), (7, 7)]
+        } else {
+            [(7, 0), (0, 7)]
+        };
+        let nearest = corners
+            .iter()
+            .map(|&(f, r)| (wf - f).abs() + (wr - r).abs())
+            .min()
+            .unwrap_or(0);
+        40 * (14 - nearest)
+    } else {
+        // 0 w centrum, 6 w narożniku: król przeciwnika na brzegu/narożniku jest lepszy.
+        let from_centre = (2 * wf - 7).abs() / 2 + (2 * wr - 7).abs() / 2;
+        30 * from_centre
+    };
+    // Bliżej siebie króle = łatwiejszy mat; maksymalny dystans manhattan to 14.
+    score += 10 * (14 - (wf - sf).abs() - (wr - sr).abs());
+    Some(if pos.side_to_move() == strong {
+        score
+    } else {
+        -score
+    })
+}
+
+/// Od tego licznika 50 ruchów włącza się skalowanie (przy mniejszych wartość jest bliska 1).
+const SCALE50_MIN_RULE50: u16 = 16;
+/// Maksymalna liczba bierek na planszy, dla której włącza się skalowanie 50-ruchowe
+/// (niskomateriałowe końcówki). Tani warunek: jedno `occupied().count_ones()`.
+const SCALE50_MAX_PIECES: u32 = 10;
+
+/// Łagodne skalowanie oceny wraz ze wzrostem licznika 50 ruchów (1.0 → 0.5 przy 100),
+/// **tylko w niskomateriałowych końcówkach** (≤ [`SCALE50_MAX_PIECES`] bierek i
+/// `rule50 >= SCALE50_MIN_RULE50`).
+///
+/// W odróżnieniu od [`scale_eval`] nie mnoży oceny przez udział materiału w pozycji
+/// startowej (to dusiło końcówki nawet 25× i dało regresję pz009-40); zostaje tylko
+/// czynnik 50-ruchowy, który zniechęca do błądzenia w stronę remisu. Dzięki tanim
+/// warunkom w środku gry funkcja prawie nic nie kosztuje.
+pub fn scale_eval_50(pos: &Position, value: i32) -> i32 {
+    if value == 0 || pos.rule50() < SCALE50_MIN_RULE50 {
+        return value;
+    }
+    if pos.occupied().count_ones() > SCALE50_MAX_PIECES {
+        return value;
+    }
+    let r = i64::from(pos.rule50()).min(RULE50_DRAW_PLIES);
+    let scaled = i64::from(value) * (2 * RULE50_DRAW_PLIES - r) / (2 * RULE50_DRAW_PLIES);
+    scaled.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,5 +584,76 @@ mod tests {
         assert_eq!(scale_eval(&bogaty50, -12345), -6172);
         assert_eq!(scale_eval(&bogaty50, i32::MAX), i32::MAX / 2);
         assert_eq!(scale_eval(&bogaty50, i32::MIN), i32::MIN / 2);
+    }
+}
+
+#[cfg(test)]
+mod mopup_tests {
+    use super::*;
+
+    fn lone(fen: &str) -> Option<i32> {
+        lone_king(&Position::from_fen(fen).unwrap())
+    }
+
+    #[test]
+    fn lone_king_detects_mating_material() {
+        for fen in [
+            "4k3/8/8/8/8/8/8/4K3 w - - 0 1",     // K vs K
+            "4k3/8/8/8/8/8/8/2B1K3 w - - 0 1",   // sam goniec
+            "4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1", // dwa skoczki
+            "4k3/8/8/8/8/4B3/8/2B1K3 w - - 0 1", // gońce jednego koloru
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",   // sam pion (piony resetują 50 ruchów)
+            "4k3/8/8/8/8/8/8/Q3K2q w - - 0 1",   // obie strony mają materiał
+        ] {
+            assert_eq!(lone(fen), None, "{fen}");
+        }
+        for fen in [
+            "4k3/8/8/8/8/8/8/Q3K3 w - - 0 1",   // K+Q vs K
+            "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",   // K+W vs K
+            "4k3/8/8/8/8/8/8/1NB1K3 w - - 0 1", // K+G+S vs K
+            "4k3/8/8/8/8/8/8/2BBK3 w - - 0 1",  // dwa gońce różnych kolorów
+        ] {
+            assert!(lone(fen).is_some_and(|v| v > 5000), "{fen}");
+        }
+        // Znak zależy od strony na ruchu; silniejsza strona ma dodatnią ocenę.
+        assert!(lone("4k3/8/8/8/8/8/8/Q3K3 b - - 0 1").is_some_and(|v| v < -5000));
+    }
+
+    #[test]
+    fn lone_king_rewards_edge_and_king_proximity() {
+        // Król słabszej strony na brzegu vs w centrum.
+        assert!(lone("7k/8/5K2/8/8/8/8/R7 w - - 0 1") > lone("8/8/5K2/8/3k4/8/8/R7 w - - 0 1"));
+        // Bliżej własnego króla = lepiej.
+        assert!(lone("7k/8/5K2/8/8/8/8/R7 w - - 0 1") > lone("7k/8/8/8/8/8/K7/R7 w - - 0 1"));
+    }
+
+    #[test]
+    fn scale_eval_50_is_identity_at_zero_and_halves_at_rule50_100() {
+        let p0 = Position::from_fen("4k3/8/8/8/8/8/8/Q3K3 w - - 0 1").unwrap();
+        assert_eq!(scale_eval_50(&p0, 1000), 1000);
+        assert_eq!(scale_eval_50(&p0, -1000), -1000);
+        assert_eq!(scale_eval_50(&p0, 0), 0);
+        let p50 = Position::from_fen("4k3/8/8/8/8/8/8/Q3K3 w - - 50 1").unwrap();
+        assert_eq!(scale_eval_50(&p50, 1000), 750);
+        assert_eq!(scale_eval_50(&p50, -1000), -750);
+        let p100 = Position::from_fen("4k3/8/8/8/8/8/8/Q3K3 w - - 100 1").unwrap();
+        assert_eq!(scale_eval_50(&p100, 1000), 500);
+        assert_eq!(scale_eval_50(&p100, -1000), -500);
+        // Monotonicznie maleje z licznikiem 50 ruchów.
+        let mut prev = i32::MAX;
+        for r in 0..=100u16 {
+            let fen = format!("4k3/8/8/8/8/8/8/Q3K3 w - - {r} 1");
+            let v = scale_eval_50(&Position::from_fen(&fen).unwrap(), 1000);
+            assert!(v <= prev, "r={r}");
+            prev = v;
+        }
+        // Pozycja z pełnym materiałem nie jest skalowana mimo wysokiego rule50.
+        let full = Position::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 60 40")
+            .unwrap();
+        assert_eq!(scale_eval_50(&full, 1000), 1000);
+        assert_eq!(scale_eval_50(&full, -1000), -1000);
+        // Poniżej progu rule50 zwraca wartość bez zmian (tani warunek).
+        let low = Position::from_fen("4k3/8/8/8/8/8/8/Q3K3 w - - 15 10").unwrap();
+        assert_eq!(scale_eval_50(&low, 1234), 1234);
     }
 }

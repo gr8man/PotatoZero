@@ -17,6 +17,8 @@ pub const MAX_HISTORY: i32 = 16_384;
 /// Tablica continuation history dla jednego poprzedniego ruchu: `[figura][na]`.
 pub type ContTable = [[i16; 64]; 12];
 
+static ZERO_CONT: ContTable = [[0; 64]; 12];
+
 /// Kontekst ruchów poprzednich (1 i 2 ply wstecz) do continuation history: indeks
 /// `figura·64 + pole docelowe` albo [`ContCtx::NONE_KEY`] (brak ruchu, ruch zerowy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,15 +174,42 @@ impl Histories {
     /// Historia cichego ruchu: butterfly + continuation history 1 i 2 ply wstecz.
     #[inline]
     pub fn quiet_full(&self, pos: &Position, m: Move, ctx: ContCtx) -> i32 {
-        let mut h = self.quiet(pos, m);
-        let k = cont_key(pos, m);
-        if k != ContCtx::NONE_KEY {
-            let (piece, to) = ((k / 64) as usize, (k % 64) as usize);
-            for &pk in &ctx.keys {
-                if pk != ContCtx::NONE_KEY {
-                    h += self.cont[pk as usize][piece][to] as i32;
-                }
+        let ct = self.cont_tables(ctx);
+        self.quiet_full_fast(pos.side_to_move().idx(), pos, m, ct)
+    }
+
+    /// Rozwiązuje 3 tablice continuation history raz przed pętlą oceny ruchów.
+    #[inline]
+    pub fn cont_tables(&self, ctx: ContCtx) -> [&ContTable; 3] {
+        let resolve = |pk: u16| -> &ContTable {
+            if pk != ContCtx::NONE_KEY {
+                self.cont.get(pk as usize).unwrap_or(&ZERO_CONT)
+            } else {
+                &ZERO_CONT
             }
+        };
+        [
+            resolve(ctx.keys[0]),
+            resolve(ctx.keys[1]),
+            resolve(ctx.keys[2]),
+        ]
+    }
+
+    /// Szybka historia cichego ruchu z wcześniej rozwiązanymi tabelami `cont_tables`.
+    #[inline]
+    pub fn quiet_full_fast(
+        &self,
+        side: usize,
+        pos: &Position,
+        m: Move,
+        ct: [&ContTable; 3],
+    ) -> i32 {
+        let from = m.from().idx();
+        let to = m.to().idx();
+        let mut h = self.butterfly[side][from][to] as i32;
+        if let Some(p) = pos.piece_on(m.from()) {
+            let pi = p.idx();
+            h += ct[0][pi][to] as i32 + ct[1][pi][to] as i32 + ct[2][pi][to] as i32;
         }
         h
     }
@@ -350,6 +379,91 @@ fn noisy_key(pos: &Position, hist: &Histories, m: Move) -> i32 {
     noisy_score(pos, m) + hist.capture(pos, m) / 8
 }
 
+/// Szybkie maksimum z niepustego wycinka `i32` (AVX2 / NEON / skalar).
+#[inline(always)]
+#[allow(unsafe_code)]
+fn max_i32_slice(slice: &[i32]) -> i32 {
+    debug_assert!(!slice.is_empty());
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    {
+        use std::arch::x86_64::*;
+        let n = slice.len();
+        let ptr = slice.as_ptr();
+        let mut best = slice[0];
+        let mut i = if n >= 8 {
+            // SAFETY: i + 8 <= n; odczyt 32 B z poprawnego wycinka.
+            unsafe {
+                let mut vmax = _mm256_loadu_si256(ptr.cast());
+                let mut j = 8usize;
+                while j + 8 <= n {
+                    let v = _mm256_loadu_si256(ptr.add(j).cast());
+                    vmax = _mm256_max_epi32(vmax, v);
+                    j += 8;
+                }
+                let hi = _mm256_extracti128_si256::<1>(vmax);
+                let mut m128 = _mm_max_epi32(_mm256_castsi256_si128(vmax), hi);
+                m128 = _mm_max_epi32(m128, _mm_shuffle_epi32::<0b01_00_11_10>(m128));
+                m128 = _mm_max_epi32(m128, _mm_shuffle_epi32::<0b00_00_00_01>(m128));
+                best = _mm_cvtsi128_si32(m128);
+                j
+            }
+        } else {
+            1
+        };
+        while i < n {
+            let v = slice[i];
+            if v > best {
+                best = v;
+            }
+            i += 1;
+        }
+        best
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let n = slice.len();
+        let ptr = slice.as_ptr();
+        let mut best = slice[0];
+        let mut i = if n >= 4 {
+            // SAFETY: i + 4 <= n; NEON jest obowiązkowy na aarch64.
+            unsafe {
+                let mut vmax = vld1q_s32(ptr);
+                let mut j = 4usize;
+                while j + 4 <= n {
+                    vmax = vmaxq_s32(vmax, vld1q_s32(ptr.add(j)));
+                    j += 4;
+                }
+                best = vmaxvq_s32(vmax);
+                j
+            }
+        } else {
+            1
+        };
+        while i < n {
+            let v = slice[i];
+            if v > best {
+                best = v;
+            }
+            i += 1;
+        }
+        best
+    }
+    #[cfg(not(any(
+        all(target_arch = "x86_64", target_feature = "avx2"),
+        target_arch = "aarch64"
+    )))]
+    {
+        let mut best = slice[0];
+        for &v in &slice[1..] {
+            if v > best {
+                best = v;
+            }
+        }
+        best
+    }
+}
+
 impl MovePicker {
     /// Węzeł przeszukiwania głównego.
     pub fn new(pos: &Position, tt_move: Move, killers: [Move; 2]) -> MovePicker {
@@ -403,13 +517,13 @@ impl MovePicker {
 
     /// Ruch o najwyższej ocenie spośród pozostałych (sortowanie przez wybór, leniwie).
     fn pick_best(&mut self, buf: &mut MoveBuf) -> Option<Move> {
-        let n = buf.list.len();
+        let n = buf.list.len().min(chess::types::MAX_MOVES);
         let idx = self.idx;
         if idx >= n {
             return None;
         }
-        // Maksimum bez rozgałęzień (wektorowo); pozycję zwycięzcy niesie sam klucz.
-        let max = buf.keys[idx..n].iter().copied().max().unwrap_or(i32::MIN);
+        // Maksimum wektorowo; pozycję zwycięzcy niesie sam klucz.
+        let max = max_i32_slice(&buf.keys[idx..n]);
         let best = 255 - (max & 255) as usize;
         if best != idx {
             buf.list.as_mut_slice().swap(idx, best);
@@ -517,8 +631,11 @@ impl MovePicker {
                     self.idx = self.bad_len;
                     if !skip_quiets {
                         generate(pos, GenType::Quiet, &mut buf.list);
-                        let cont = self.cont;
-                        self.score_from(buf, self.bad_len, |m| hist.quiet_full(pos, m, cont));
+                        let side = pos.side_to_move().idx();
+                        let ct = hist.cont_tables(self.cont);
+                        self.score_from(buf, self.bad_len, |m| {
+                            hist.quiet_full_fast(side, pos, m, ct)
+                        });
                     }
                 }
                 Stage::Quiet => {
@@ -562,10 +679,11 @@ impl MovePicker {
                 Stage::EvGen => {
                     buf.list.clear();
                     generate(pos, GenType::Evasions, &mut buf.list);
-                    let cont = self.cont;
+                    let side = pos.side_to_move().idx();
+                    let ct = hist.cont_tables(self.cont);
                     self.score_from(buf, 0, |m| {
                         if is_quiet(pos, m) {
-                            hist.quiet_full(pos, m, cont)
+                            hist.quiet_full_fast(side, pos, m, ct)
                         } else {
                             1 << 20 | noisy_score(pos, m)
                         }
@@ -787,6 +905,26 @@ mod tests {
             }
 
             let _ = count_good_see;
+        }
+    }
+
+    #[test]
+    fn max_i32_slice_matches_scalar() {
+        for n in 1..=65 {
+            let base: Vec<i32> = (0..n)
+                .map(|i| -10_000 + ((i * 7919) % 20_000) as i32)
+                .collect();
+            let want = *base.iter().max().unwrap();
+            assert_eq!(max_i32_slice(&base), want, "n={n}");
+
+            let neg = vec![i32::MIN; n];
+            assert_eq!(max_i32_slice(&neg), i32::MIN, "all_min n={n}");
+
+            for pos in [0, n / 2, n - 1] {
+                let mut v = vec![i32::MIN; n];
+                v[pos] = -42;
+                assert_eq!(max_i32_slice(&v), -42, "single n={n} pos={pos}");
+            }
         }
     }
 }

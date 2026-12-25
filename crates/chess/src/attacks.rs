@@ -106,18 +106,18 @@ static PAWN: [[Bitboard; 64]; 2] = [
 
 #[inline]
 pub fn knight_attacks(sq: Square) -> Bitboard {
-    KNIGHT[sq.idx()]
+    KNIGHT[sq.idx() & 63]
 }
 
 #[inline]
 pub fn king_attacks(sq: Square) -> Bitboard {
-    KING[sq.idx()]
+    KING[sq.idx() & 63]
 }
 
 /// Pola atakowane przez piona koloru `c` stojącego na `sq`.
 #[inline]
 pub fn pawn_attacks(c: Color, sq: Square) -> Bitboard {
-    PAWN[c.idx()][sq.idx()]
+    PAWN[c.idx() & 1][sq.idx() & 63]
 }
 
 /// Ataki wszystkich pionów z bitboardu.
@@ -129,11 +129,13 @@ pub const fn pawn_attacks_bb(c: Color, pawns: Bitboard) -> Bitboard {
     }
 }
 
-/// Wpis tablicy magic.
+/// Wpis tablicy magic / PEXT.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Magic {
     pub mask: u64,
+    #[cfg_attr(all(target_arch = "x86_64", target_feature = "bmi2"), allow(dead_code))]
     pub magic: u64,
+    #[cfg_attr(all(target_arch = "x86_64", target_feature = "bmi2"), allow(dead_code))]
     pub shift: u32,
     pub offset: usize,
 }
@@ -141,18 +143,35 @@ pub(crate) struct Magic {
 include!(concat!(env!("OUT_DIR"), "/magics.rs"));
 
 #[inline]
+#[allow(unsafe_code)]
 fn magic_index(m: &Magic, occ: Bitboard) -> usize {
-    m.offset + ((occ & m.mask).wrapping_mul(m.magic) >> m.shift) as usize
+    #[cfg(all(target_arch = "x86_64", target_feature = "bmi2"))]
+    {
+        // SAFETY: kompilacja z `target_feature = "bmi2"` gwarantuje obecność instrukcji PEXT.
+        return m.offset + unsafe { core::arch::x86_64::_pext_u64(occ, m.mask) as usize };
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "bmi2")))]
+    {
+        m.offset + ((occ & m.mask).wrapping_mul(m.magic) >> m.shift) as usize
+    }
 }
 
 #[inline]
+#[allow(unsafe_code)]
 pub fn bishop_attacks(sq: Square, occ: Bitboard) -> Bitboard {
-    BISHOP_TABLE[magic_index(&BISHOP_MAGICS[sq.idx()], occ)]
+    let idx = magic_index(&BISHOP_MAGICS[sq.idx() & 63], occ);
+    debug_assert!(idx < BISHOP_TABLE.len());
+    // SAFETY: `build.rs` gwarantuje `offset + max_idx < BISHOP_TABLE.len()` dla każdego pola 0..64.
+    unsafe { *BISHOP_TABLE.get_unchecked(idx) }
 }
 
 #[inline]
+#[allow(unsafe_code)]
 pub fn rook_attacks(sq: Square, occ: Bitboard) -> Bitboard {
-    ROOK_TABLE[magic_index(&ROOK_MAGICS[sq.idx()], occ)]
+    let idx = magic_index(&ROOK_MAGICS[sq.idx() & 63], occ);
+    debug_assert!(idx < ROOK_TABLE.len());
+    // SAFETY: `build.rs` gwarantuje `offset + max_idx < ROOK_TABLE.len()` dla każdego pola 0..64.
+    unsafe { *ROOK_TABLE.get_unchecked(idx) }
 }
 
 /// Ataki figury dalekosiężnej na pustej planszy (kierunki `dirs`).
@@ -269,13 +288,13 @@ static RAYS: ([[Bitboard; 64]; 64], [[Bitboard; 64]; 64]) = ray_tables();
 /// Pola ściśle między `a` i `b` (0, gdy nie leżą na jednej linii, kolumnie lub przekątnej).
 #[inline]
 pub fn between(a: Square, b: Square) -> Bitboard {
-    RAYS.0[a.idx()][b.idx()]
+    RAYS.0[a.idx() & 63][b.idx() & 63]
 }
 
 /// Cała linia przechodząca przez `a` i `b` (0, gdy nie są współliniowe).
 #[inline]
 pub fn line(a: Square, b: Square) -> Bitboard {
-    RAYS.1[a.idx()][b.idx()]
+    RAYS.1[a.idx() & 63][b.idx() & 63]
 }
 
 #[inline]

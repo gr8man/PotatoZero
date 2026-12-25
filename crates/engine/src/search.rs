@@ -222,6 +222,9 @@ pub struct Searcher {
     acc: AccStack,
     /// Bufory `MovePicker` po jednym na ply (bez zerowania w każdym węźle).
     move_bufs: Vec<MoveBuf>,
+    /// Ruchy sprawdzone w węźle na danym ply (do kar historii po odcięciu; bez zerowania stosu).
+    tried_quiets: Vec<[Move; 64]>,
+    tried_captures: Vec<[Move; 32]>,
     /// Aktywne heurystyki przeszukiwania.
     features: Features,
 }
@@ -261,6 +264,8 @@ impl Searcher {
             acc: AccStack::new(1, MAX_PLY_U + 2),
             net: None,
             move_bufs: vec![MoveBuf::new(); MAX_PLY_U + 2],
+            tried_quiets: vec![[Move::NONE; 64]; 2 * (MAX_PLY_U + 4)],
+            tried_captures: vec![[Move::NONE; 32]; 2 * (MAX_PLY_U + 4)],
             features: Features::default(),
         };
         s.set_network(default_network());
@@ -306,17 +311,20 @@ impl Searcher {
     }
 
     /// Ocena statyczna z perspektywy strony na ruchu (dolicza leniwy akumulator na `ply`).
-    /// NNUE output is used unscaled: material/rule50 scaling (`eval::scale_eval`) shrank
-    /// endgame evals up to ~25× and cost strength (pz009-40 vs pz006, 2026-12-19).
+    /// Dla pozycji z samotnym królem słabszej strony używamy oceny „mopup” (spychanie króla,
+    /// zbliżanie własnego) zamiast sieci; w pozostałych pozycjach NNUE jest skalowane tylko
+    /// łagodnym czynnikiem 50-ruchowym (czynnik materiałowy z `scale_eval` wyłączony —
+    /// pz009-40 vs pz006, 2026-12-19).
     #[inline]
     fn eval(&mut self, pos: &Position, ply: usize) -> i32 {
-        match &self.net {
-            Some(net) => self
-                .acc
-                .evaluate(ply, pos.side_to_move(), net)
-                .clamp(-TB_WIN_IN_MAX_PLY + 1, TB_WIN_IN_MAX_PLY - 1),
-            None => evaluate(pos),
+        if let Some(score) = crate::eval::lone_king(pos) {
+            return score;
         }
+        let raw = match &self.net {
+            Some(net) => self.acc.evaluate(ply, pos.side_to_move(), net),
+            None => evaluate(pos),
+        };
+        crate::eval::scale_eval_50(pos, raw).clamp(-TB_WIN_IN_MAX_PLY + 1, TB_WIN_IN_MAX_PLY - 1)
     }
 
     #[inline]
@@ -400,6 +408,7 @@ impl Searcher {
         }
         self.eval_cache.fill(None);
         self.tt.new_search();
+        pos.reserve_plies(MAX_PLY_U + 4);
         if let Some(net) = &self.net {
             self.acc.refresh(0, pos, net);
         }
@@ -562,9 +571,10 @@ impl Searcher {
         cut_node: bool,
     ) -> i32 {
         let pv_node = beta - alpha > 1;
-        let t = self.features.tune;
         // Przeszukanie singularne: węzeł bez ruchu `excluded` (ten sam ply co rodzic).
         let excluded = self.excluded[ply];
+        // Weryfikacja singularna działa na tym samym ply co rodzic, więc dostaje osobny slot.
+        let tried_slot = ply * 2 + usize::from(excluded != Move::NONE);
         let root = ply == 0;
         self.pv.clear(ply);
 
@@ -662,9 +672,10 @@ impl Searcher {
             && depth <= 3
             && alpha.abs() < TB_WIN_IN_MAX_PLY
             && static_eval
-                + self
-                    .features
-                    .margin(pct(t.razor_mul * depth, t.scale_razor))
+                + self.features.margin(pct(
+                    self.features.tune.razor_mul * depth,
+                    self.features.tune.scale_razor,
+                ))
                 <= alpha
         {
             let v = self.qsearch(pos, alpha, alpha + 1, ply);
@@ -685,8 +696,9 @@ impl Searcher {
             && beta.abs() < TB_WIN_IN_MAX_PLY
             && static_eval
                 - self.features.margin(pct(
-                    t.rfp_mul * (depth - improving as i32) + t.rfp_ttpv * tt_pv as i32,
-                    t.scale_rfp,
+                    self.features.tune.rfp_mul * (depth - improving as i32)
+                        + self.features.tune.rfp_ttpv * tt_pv as i32,
+                    self.features.tune.scale_rfp,
                 ))
                 >= beta
         {
@@ -706,8 +718,11 @@ impl Searcher {
             && beta.abs() < TB_WIN_IN_MAX_PLY
         {
             // Scale < 100 = smaller null-move reduction (safer).
-            let r =
-                pct(nmp_reduction(&t, depth, static_eval, beta), t.scale_nmp).clamp(1, depth - 1);
+            let r = pct(
+                nmp_reduction(&self.features.tune, depth, static_eval, beta),
+                self.features.tune.scale_nmp,
+            )
+            .clamp(1, depth - 1);
             self.moves[ply] = Move::NULL;
             self.cont_keys[ply] = ContCtx::NONE_KEY;
             if self.net.is_some() {
@@ -738,7 +753,11 @@ impl Searcher {
 
         // Probcut: dobre bicie, które przy płytszym przeszukaniu wyraźnie przekracza beta,
         // pozwala uznać odcięcie całego węzła.
-        let pc_beta = beta + self.features.margin(pct(t.probcut_margin, t.scale_probcut));
+        let pc_beta = beta
+            + self.features.margin(pct(
+                self.features.tune.probcut_margin,
+                self.features.tune.scale_probcut,
+            ));
         if !pv_node
             && !in_check
             && excluded == Move::NONE
@@ -790,16 +809,14 @@ impl Searcher {
         let mut best_move = Move::NONE;
         let orig_alpha = alpha;
         let mut legal = 0;
-        let mut quiets_tried: [Move; 64] = [Move::NONE; 64];
-        let mut n_quiets = 0;
-        let mut captures_tried: [Move; 32] = [Move::NONE; 32];
-        let mut n_captures = 0;
+        let mut n_quiets = 0usize;
+        let mut n_captures = 0usize;
         let mut skip_quiets = false;
         // LMP: po tylu zbadanych ruchach pozostałe ciche ruchy są pomijane.
         // Scale > 100 = more moves tried before pruning (milder LMP).
         let lmp_limit = pct(
-            (t.lmp_base + depth * depth) / (2 - improving as i32),
-            t.scale_lmp,
+            (self.features.tune.lmp_base + depth * depth) / (2 - improving as i32),
+            self.features.tune.scale_lmp,
         );
 
         // Picker dostaje `false`, żeby nie ukrył cichych szachów/matów i nie zmienił
@@ -853,7 +870,10 @@ impl Searcher {
                 && depth <= 4
                 && legal > 0
                 && self.hist.quiet_full(pos, m, cont)
-                    < pct(-t.hist_prune * depth, t.scale_hist_prune)
+                    < pct(
+                        -self.features.tune.hist_prune * depth,
+                        self.features.tune.scale_hist_prune,
+                    )
             {
                 skip_quiets = true;
                 continue;
@@ -869,8 +889,10 @@ impl Searcher {
                 && depth <= 8
                 && static_eval
                     + self.features.margin(pct(
-                        t.fut_base + t.fut_mul * depth + t.fut_ttpv * tt_pv as i32,
-                        t.scale_fut,
+                        self.features.tune.fut_base
+                            + self.features.tune.fut_mul * depth
+                            + self.features.tune.fut_ttpv * tt_pv as i32,
+                        self.features.tune.scale_fut,
                     ))
                     <= alpha
                 && !gives_check
@@ -891,8 +913,13 @@ impl Searcher {
                 && !pos.see_ge(
                     m,
                     pct(
-                        -depth * if quiet { t.see_quiet } else { t.see_noisy },
-                        t.scale_see,
+                        -depth
+                            * if quiet {
+                                self.features.tune.see_quiet
+                            } else {
+                                self.features.tune.see_noisy
+                            },
+                        self.features.tune.scale_see,
                     ),
                 )
             {
@@ -920,7 +947,11 @@ impl Searcher {
             {
                 let tt_score = score_from_tt(e.score, ply as i32, pos.rule50() as i32);
                 if tt_score.abs() < TB_WIN_IN_MAX_PLY {
-                    let sbeta = tt_score - pct(t.sing_mul * depth / 10, t.scale_singular);
+                    let sbeta = tt_score
+                        - pct(
+                            self.features.tune.sing_mul * depth / 10,
+                            self.features.tune.scale_singular,
+                        );
                     self.excluded[ply] = m;
                     self.excluded_no_alt[ply] = false;
                     let v = self.negamax(pos, (depth - 1) / 2, sbeta - 1, sbeta, ply, cut_node);
@@ -934,7 +965,7 @@ impl Searcher {
                     if !no_alt {
                         if v < sbeta {
                             ext = if !pv_node
-                                && v < sbeta - t.dext_margin
+                                && v < sbeta - self.features.tune.dext_margin
                                 && self.dext[ply] < DOUBLE_EXT_MAX
                             {
                                 2
@@ -974,7 +1005,7 @@ impl Searcher {
                 if self.features.lmr && depth >= 3 && legal > 1 + pv_node as i32 {
                     let mut r = pct(
                         self.lmr[depth.min(63) as usize][(legal as usize).min(63)],
-                        t.scale_lmr,
+                        self.features.tune.scale_lmr,
                     );
                     r += !improving as i32;
                     r += cut_node as i32;
@@ -982,17 +1013,17 @@ impl Searcher {
                     r -= tt_pv as i32;
                     r -= pos.in_check() as i32;
                     if quiet {
-                        r -= hist / t.lmr_hist_quiet;
+                        r -= hist / self.features.tune.lmr_hist_quiet;
                     } else {
                         // Bicia redukowane słabiej, dobre (SEE ≥ 0) jeszcze słabiej.
-                        r -= 1 + picked.good_see as i32 + hist / t.lmr_hist_noisy;
+                        r -= 1 + picked.good_see as i32 + hist / self.features.tune.lmr_hist_noisy;
                     }
                     let reduced = (new_depth - r).clamp(1, new_depth);
                     s = -self.negamax(pos, reduced, -alpha - 1, -alpha, ply + 1, true);
                     if s > alpha && reduced < new_depth {
                         // Wynik zredukowanego przeszukania koryguje głębokość ponownego:
                         // wyraźnie ponad najlepszym głębiej, ledwo ponad alfą płycej.
-                        let deeper = s > best_score + t.lmr_deeper + 2 * new_depth;
+                        let deeper = s > best_score + self.features.tune.lmr_deeper + 2 * new_depth;
                         let shallower = s < best_score + 8;
                         let d = new_depth + deeper as i32 - shallower as i32;
                         if d > reduced {
@@ -1024,15 +1055,17 @@ impl Searcher {
                         self.pv.update(ply, m);
                     }
                     if score >= beta {
-                        self.update_stats(
+                        Self::update_stats(
+                            &mut self.hist,
+                            &self.features.tune,
                             pos,
                             ply,
                             depth,
                             m,
                             quiet,
                             cont,
-                            &quiets_tried[..n_quiets],
-                            &captures_tried[..n_captures],
+                            &self.tried_quiets[tried_slot][..n_quiets],
+                            &self.tried_captures[tried_slot][..n_captures],
                         );
                         break;
                     }
@@ -1040,12 +1073,12 @@ impl Searcher {
                 }
             }
             if quiet {
-                if n_quiets < quiets_tried.len() {
-                    quiets_tried[n_quiets] = m;
+                if n_quiets < self.tried_quiets[tried_slot].len() {
+                    self.tried_quiets[tried_slot][n_quiets] = m;
                     n_quiets += 1;
                 }
-            } else if n_captures < captures_tried.len() {
-                captures_tried[n_captures] = m;
+            } else if n_captures < self.tried_captures[tried_slot].len() {
+                self.tried_captures[tried_slot][n_captures] = m;
                 n_captures += 1;
             }
         }
@@ -1098,7 +1131,8 @@ impl Searcher {
     /// zbadanych ruchów tej samej klasy; bicia karane także po odcięciu cichym ruchem.
     #[allow(clippy::too_many_arguments)]
     fn update_stats(
-        &mut self,
+        hist: &mut Histories,
+        t: &crate::tune::Tune,
         pos: &Position,
         ply: usize,
         depth: i32,
@@ -1108,19 +1142,18 @@ impl Searcher {
         quiets: &[Move],
         captures: &[Move],
     ) {
-        let t = &self.features.tune;
         let bonus = (t.hist_bonus_mul * depth - t.hist_bonus_sub).clamp(0, MAX_HISTORY / 8);
         if quiet {
-            self.hist.add_killer(ply, best);
-            self.hist.update_quiet_full(pos, best, cont, bonus);
+            hist.add_killer(ply, best);
+            hist.update_quiet_full(pos, best, cont, bonus);
             for &m in quiets {
-                self.hist.update_quiet_full(pos, m, cont, -bonus);
+                hist.update_quiet_full(pos, m, cont, -bonus);
             }
         } else {
-            self.hist.update_capture(pos, best, bonus);
+            hist.update_capture(pos, best, bonus);
         }
         for &m in captures {
-            self.hist.update_capture(pos, m, -bonus);
+            hist.update_capture(pos, m, -bonus);
         }
     }
 
@@ -1624,6 +1657,39 @@ mod tests {
             nmp_reduction(&crate::tune::Tune::default(), 3, 5000, 0),
             2,
             "górne ograniczenie depth - 1"
+        );
+    }
+}
+
+#[cfg(test)]
+mod endgame_tests {
+    use super::*;
+    use crate::score::is_mate;
+
+    fn mate_search(fen: &str, nodes: u64) -> SearchResult {
+        let mut pos = Position::from_fen(fen).unwrap();
+        let mut s = searcher_with_hash(4);
+        let limits = Limits {
+            nodes: Some(nodes),
+            ..Default::default()
+        };
+        s.search(&mut pos, &limits, &mut |_| {})
+    }
+
+    #[test]
+    fn mates_with_queen_and_king_from_hard_position() {
+        // Wcześniej silnik utykał tu na ocenie ~+1600 i kręcił hetmanem do remisu.
+        let r = mate_search("8/8/8/4k3/8/8/8/KQ6 w - - 0 1", 1_500_000);
+        assert!(is_mate(r.score) && r.score > 0, "brak mata K+Q vs K: {r:?}");
+    }
+
+    #[test]
+    fn mates_with_queen_and_king_before_fifty_move_rule() {
+        // Licznik 50 ruchów nie może odebrać wygranej, gdy mat mieści się w limicie.
+        let r = mate_search("8/8/8/4k3/8/8/8/KQ6 w - - 60 1", 1_500_000);
+        assert!(
+            is_mate(r.score) && r.score > 0,
+            "brak mata K+Q vs K przy rule50=60: {r:?}"
         );
     }
 }

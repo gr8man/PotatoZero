@@ -9,8 +9,8 @@
 //! `Noisy` i `Quiet` są rozłączne i razem dają `All`; przy szachu używa się `Evasions`.
 
 use crate::attacks::{
-    RANK_3, RANK_6, Squares, attacks, between, king_attacks, lsb, more_than_one, pawn_attacks,
-    pawn_attacks_bb,
+    RANK_3, RANK_6, Squares, attacks, between, bishop_attacks, king_attacks, knight_attacks, line,
+    lsb, more_than_one, pawn_attacks, pawn_attacks_bb, queen_attacks, rook_attacks,
 };
 use crate::position::{Position, castling_index};
 use crate::types::{Bitboard, Color, Move, MoveList, PieceType, Square};
@@ -65,16 +65,25 @@ pub fn generate(pos: &Position, gt: GenType, list: &mut MoveList) {
     );
 
     let targets = quiet_mask | noisy_mask;
-    for pt in [
-        PieceType::Knight,
-        PieceType::Bishop,
-        PieceType::Rook,
-        PieceType::Queen,
-    ] {
-        for from in Squares(pos.pieces_ct(us, pt)) {
-            for to in Squares(attacks(pt, from, pos.occupied()) & targets) {
-                list.push(Move::new(from, to));
-            }
+    let occ = pos.occupied();
+    for from in Squares(pos.pieces_ct(us, PieceType::Knight)) {
+        for to in Squares(knight_attacks(from) & targets) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, PieceType::Bishop)) {
+        for to in Squares(bishop_attacks(from, occ) & targets) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, PieceType::Rook)) {
+        for to in Squares(rook_attacks(from, occ) & targets) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, PieceType::Queen)) {
+        for to in Squares(queen_attacks(from, occ) & targets) {
+            list.push(Move::new(from, to));
         }
     }
 
@@ -182,6 +191,393 @@ fn gen_pawns(
     }
 }
 
+#[inline]
+fn pin_line(ksq: Square, pinned: Bitboard, from: Square) -> Bitboard {
+    if pinned & from.bb() != 0 {
+        line(ksq, from)
+    } else {
+        !0
+    }
+}
+
+#[inline]
+fn push_promotions(from: Square, to: Square, list: &mut MoveList) {
+    for pt in PROMOS {
+        list.push(Move::promotion(from, to, pt));
+    }
+}
+
+/// Generuje wyłącznie legalne ruchy (bez późniejszego filtra `is_legal`).
+/// Wymaga policzonego `check_info` (`ensure_check_info`).
+pub fn generate_legal_moves(pos: &Position, gt: GenType, list: &mut MoveList) {
+    debug_assert!(
+        pos.check_info_ready(),
+        "generate_legal_moves bez ensure_check_info"
+    );
+    let us = pos.side_to_move();
+    let them = !us;
+    if pos.checkers() != 0 {
+        gen_legal_evasions(pos, us, them, list);
+        return;
+    }
+    match gt {
+        GenType::Noisy => gen_legal_noisy(pos, us, them, list),
+        GenType::Quiet => gen_legal_quiet(pos, us, them, list),
+        GenType::All | GenType::Evasions => gen_legal_all(pos, us, them, list),
+    }
+}
+
+/// `All` w tej samej kolejności co generator pseudolegalny (bicia i ciche razem).
+fn gen_legal_all(pos: &Position, us: Color, them: Color, list: &mut MoveList) {
+    use PieceType::*;
+    let occ = pos.occupied();
+    let empty = !occ;
+    let enemies = pos.pieces_c(them);
+    let targets = !pos.pieces_c(us);
+    let ksq = pos.king_sq(us);
+    let pinned = pos.blockers(us) & pos.pieces_c(us);
+    let danger = pos.king_danger();
+    let pawns = pos.pieces_ct(us, Pawn);
+    let promo_from: Bitboard = if us == Color::White {
+        crate::attacks::RANK_7
+    } else {
+        crate::attacks::RANK_2
+    };
+    let promoters = pawns & promo_from;
+    let normal = pawns & !promo_from;
+    let up = us.forward();
+    let shift = |bb: Bitboard, d: i8| -> Bitboard { if d > 0 { bb << d } else { bb >> (-d) } };
+
+    for to in Squares(shift(promoters, up) & empty) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            push_promotions(from, to, list);
+        }
+    }
+    for from in Squares(promoters) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & enemies & mask) {
+            push_promotions(from, to, list);
+        }
+    }
+    let single = shift(normal, up) & empty;
+    for to in Squares(single) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+    let double_rank: Bitboard = if us == Color::White { RANK_3 } else { RANK_6 };
+    let double = shift(single & double_rank, up) & empty;
+    for to in Squares(double) {
+        let from = to.offset(-2 * up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(normal) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & enemies & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    if let Some(ep) = pos.ep_square() {
+        for from in Squares(normal & pawn_attacks(them, ep)) {
+            let m = Move::en_passant(from, ep);
+            if pos.is_legal(m) {
+                list.push(m);
+            }
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Knight) & !pinned) {
+        for to in Squares(knight_attacks(from) & targets) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Bishop)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(bishop_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Rook)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(rook_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Queen)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(queen_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for to in Squares(king_attacks(ksq) & targets & !danger) {
+        list.push(Move::new(ksq, to));
+    }
+    for queenside in [false, true] {
+        let idx = castling_index(us, queenside);
+        if pos.castling_rights() & (1 << idx) == 0 {
+            continue;
+        }
+        let rook = pos.castling_rook(idx).expect("prawo roszady bez wieży");
+        if pos.castling_path(idx) & occ != 0 {
+            continue;
+        }
+        let m = Move::castling(ksq, rook);
+        if pos.is_legal(m) {
+            list.push(m);
+        }
+    }
+}
+
+fn gen_legal_noisy(pos: &Position, us: Color, them: Color, list: &mut MoveList) {
+    use PieceType::*;
+    let occ = pos.occupied();
+    let enemies = pos.pieces_c(them);
+    let ksq = pos.king_sq(us);
+    let pinned = pos.blockers(us) & pos.pieces_c(us);
+    let danger = pos.king_danger();
+    let pawns = pos.pieces_ct(us, Pawn);
+    let promo_from: Bitboard = if us == Color::White {
+        crate::attacks::RANK_7
+    } else {
+        crate::attacks::RANK_2
+    };
+    let promoters = pawns & promo_from;
+    let normal = pawns & !promo_from;
+    let up = us.forward();
+    let shift = |bb: Bitboard, d: i8| -> Bitboard { if d > 0 { bb << d } else { bb >> (-d) } };
+
+    // Promocje pchnięciem (ciche) i biciem — traktowane jako ruchy głośne.
+    for to in Squares(shift(promoters, up) & !occ) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            push_promotions(from, to, list);
+        }
+    }
+    for from in Squares(promoters) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & enemies & mask) {
+            push_promotions(from, to, list);
+        }
+    }
+    for from in Squares(normal) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & enemies & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    if let Some(ep) = pos.ep_square() {
+        for from in Squares(normal & pawn_attacks(them, ep)) {
+            let m = Move::en_passant(from, ep);
+            if pos.is_legal(m) {
+                list.push(m);
+            }
+        }
+    }
+
+    for from in Squares(pos.pieces_ct(us, Knight) & !pinned) {
+        for to in Squares(knight_attacks(from) & enemies) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Bishop)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(bishop_attacks(from, occ) & enemies & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Rook)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(rook_attacks(from, occ) & enemies & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Queen)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(queen_attacks(from, occ) & enemies & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for to in Squares(king_attacks(ksq) & enemies & !danger) {
+        list.push(Move::new(ksq, to));
+    }
+}
+
+fn gen_legal_quiet(pos: &Position, us: Color, _them: Color, list: &mut MoveList) {
+    use PieceType::*;
+    let occ = pos.occupied();
+    let empty = !occ;
+    let ksq = pos.king_sq(us);
+    let own = pos.pieces_c(us);
+    let pinned = pos.blockers(us) & own;
+    let danger = pos.king_danger();
+    let pawns = pos.pieces_ct(us, Pawn);
+    let promo_from: Bitboard = if us == Color::White {
+        crate::attacks::RANK_7
+    } else {
+        crate::attacks::RANK_2
+    };
+    let normal = pawns & !promo_from;
+    let up = us.forward();
+    let shift = |bb: Bitboard, d: i8| -> Bitboard { if d > 0 { bb << d } else { bb >> (-d) } };
+    let single = shift(normal, up) & empty;
+    for to in Squares(single) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+    let double_rank: Bitboard = if us == Color::White { RANK_3 } else { RANK_6 };
+    let double = shift(single & double_rank, up) & empty;
+    for to in Squares(double) {
+        let from = to.offset(-2 * up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+
+    for from in Squares(pos.pieces_ct(us, Knight) & !pinned) {
+        for to in Squares(knight_attacks(from) & empty) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Bishop)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(bishop_attacks(from, occ) & empty & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Rook)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(rook_attacks(from, occ) & empty & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Queen)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(queen_attacks(from, occ) & empty & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for to in Squares(king_attacks(ksq) & empty & !danger) {
+        list.push(Move::new(ksq, to));
+    }
+    for queenside in [false, true] {
+        let idx = castling_index(us, queenside);
+        if pos.castling_rights() & (1 << idx) == 0 {
+            continue;
+        }
+        let rook = pos.castling_rook(idx).expect("prawo roszady bez wieży");
+        if pos.castling_path(idx) & occ != 0 {
+            continue;
+        }
+        let m = Move::castling(ksq, rook);
+        if pos.is_legal(m) {
+            list.push(m);
+        }
+    }
+}
+
+fn gen_legal_evasions(pos: &Position, us: Color, them: Color, list: &mut MoveList) {
+    use PieceType::*;
+    let occ = pos.occupied();
+    let own = pos.pieces_c(us);
+    let ksq = pos.king_sq(us);
+    let pinned = pos.blockers(us) & own;
+    let danger = pos.king_danger();
+    let checkers = pos.checkers();
+    for to in Squares(king_attacks(ksq) & !own & !danger) {
+        list.push(Move::new(ksq, to));
+    }
+    if more_than_one(checkers) {
+        return;
+    }
+    let checker = lsb(checkers);
+    let capture = checker.bb();
+    let block = between(ksq, checker);
+    let block_empty = block & !occ;
+    let up = us.forward();
+    let shift = |bb: Bitboard, d: i8| -> Bitboard { if d > 0 { bb << d } else { bb >> (-d) } };
+    let pawns = pos.pieces_ct(us, Pawn);
+    let promo_from: Bitboard = if us == Color::White {
+        crate::attacks::RANK_7
+    } else {
+        crate::attacks::RANK_2
+    };
+    let promoters = pawns & promo_from;
+    let normal = pawns & !promo_from;
+
+    // Promocje pchnięciem (blokujące), potem bicia promujące szachującej bierki.
+    for to in Squares(shift(promoters, up) & block_empty) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            push_promotions(from, to, list);
+        }
+    }
+    for from in Squares(promoters) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & capture & mask) {
+            push_promotions(from, to, list);
+        }
+    }
+    // Ciche pchnięcia blokujące (pojedyncze i podwójne).
+    for to in Squares(shift(normal, up) & block_empty) {
+        let from = to.offset(-up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+    let double_rank: Bitboard = if us == Color::White { RANK_3 } else { RANK_6 };
+    let double = shift(shift(normal, up) & !occ & double_rank, up) & block_empty;
+    for to in Squares(double) {
+        let from = to.offset(-2 * up);
+        if to.bb() & pin_line(ksq, pinned, from) != 0 {
+            list.push(Move::new(from, to));
+        }
+    }
+    // Zwykłe bicia szachującej bierki pionami.
+    for from in Squares(normal) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(pawn_attacks(us, from) & capture & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    if let Some(ep) = pos.ep_square() {
+        for from in Squares(pawns & pawn_attacks(them, ep)) {
+            let m = Move::en_passant(from, ep);
+            if pos.is_legal(m) {
+                list.push(m);
+            }
+        }
+    }
+    let targets = capture | block_empty;
+    for from in Squares(pos.pieces_ct(us, Knight) & !pinned) {
+        for to in Squares(knight_attacks(from) & targets) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Bishop)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(bishop_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Rook)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(rook_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+    for from in Squares(pos.pieces_ct(us, Queen)) {
+        let mask = pin_line(ksq, pinned, from);
+        for to in Squares(queen_attacks(from, occ) & targets & mask) {
+            list.push(Move::new(from, to));
+        }
+    }
+}
+
 /// Wszystkie legalne ruchy.
 pub fn generate_legal(pos: &Position) -> MoveList {
     let mut list = MoveList::new();
@@ -190,8 +586,7 @@ pub fn generate_legal(pos: &Position) -> MoveList {
     } else {
         GenType::All
     };
-    generate(pos, gt, &mut list);
-    list.retain(|m| pos.is_legal(m));
+    generate_legal_moves(pos, gt, &mut list);
     list
 }
 
@@ -203,8 +598,8 @@ pub fn has_legal_move(pos: &Position) -> bool {
     } else {
         GenType::All
     };
-    generate(pos, gt, &mut list);
-    list.iter().any(|&m| pos.is_legal(m))
+    generate_legal_moves(pos, gt, &mut list);
+    !list.is_empty()
 }
 
 /// Czy `m` jest ruchem pseudolegalnym w tej pozycji (dla ruchów z TT i killerów).
