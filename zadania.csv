@@ -7,3 +7,4 @@ data,commit,siec,zadan,rozwiazane,procent,ranking,limit,opis
 2026-12-18 17:27,acf61cc,pz005,30000,25682,85.61,2800,50000 węzłów na ruch,Release packages: name the variants modern and compatible
 2026-12-22 23:29,ece5542,pz018,30000,25382,84.61,2780,50000 węzłów na ruch,check.sh: bench with the default net built in; rustfmt the asm macro
 2026-12-26 00:02,ebd0847,pz022,30000,25246,84.15,2771,50000 węzłów na ruch,"siec: pz022 domyślna (PZNN v5, H=1024, 60 SB od zera)"
+2026-12-28 01:12,23612a8,pz024,30000,25256,84.19,2772,50000 węzłów na ruch,siec: pz024 domyślna (douczenie pz022 na wszystkich czystych danych)
