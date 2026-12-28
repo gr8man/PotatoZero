@@ -69,8 +69,6 @@ pub struct Features {
     pub fix_corrhist_tb_guard: bool,
     /// Eksperymentalna poprawka z audytu: pozwól na przerwanie pierwszej iteracji.
     pub fix_first_iteration_abort: bool,
-    /// Eksperymentalne optymalizacje pamięci podręcznej oceny.
-    pub fix_eval_cache: bool,
     /// Eval-based pruning margins (razoring, RFP, futility, probcut) in percent of the tuned values;
     /// 100 = as tuned. A net whose search drifts further from its static eval needs wider
     /// margins: `potatozero kalibruj` measures the factor (SEE thresholds are material, not
@@ -104,7 +102,6 @@ impl Default for Features {
             fix_singular_single_legal: false,
             fix_corrhist_tb_guard: false,
             fix_first_iteration_abort: false,
-            fix_eval_cache: false,
             margin_pct: 100,
             tune: crate::tune::Tune::default(),
         }
@@ -329,18 +326,14 @@ impl Searcher {
 
     #[inline]
     fn raw_eval_cached(&mut self, pos: &Position, ply: usize) -> i32 {
-        if self.features.fix_eval_cache {
-            if let Some((k, v)) = self.eval_cache[ply]
-                && k == pos.key()
-            {
-                return v;
-            }
-            let v = self.eval(pos, ply);
-            self.eval_cache[ply] = Some((pos.key(), v));
-            v
-        } else {
-            self.eval(pos, ply)
+        if let Some((k, v)) = self.eval_cache[ply]
+            && k == pos.key()
+        {
+            return v;
         }
+        let v = self.eval(pos, ply);
+        self.eval_cache[ply] = Some((pos.key(), v));
+        v
     }
 
     /// Wykonuje ruch, zapamiętuje delta akumulatora i prefetchuje klaster TT dziecka.
@@ -602,14 +595,14 @@ impl Searcher {
                 return DRAW;
             }
             if ply >= MAX_PLY_U - 1 {
-                if self.features.fix_eval_cache && !in_check {
+                if !in_check {
                     let key = pos.key();
                     if let Some(e) = self.tt.probe(key) {
                         return e.eval;
                     }
                     return self.raw_eval_cached(pos, ply);
                 }
-                return if in_check { DRAW } else { self.eval(pos, ply) };
+                return DRAW;
             }
             // Przycinanie odległości do mata.
             alpha = alpha.max(mated_in(ply as i32));
@@ -1177,14 +1170,14 @@ impl Searcher {
             }
         }
         if ply >= MAX_PLY_U - 1 {
-            if self.features.fix_eval_cache && !in_check {
+            if !in_check {
                 let key = pos.key();
                 if let Some(e) = self.tt.probe(key) {
                     return e.eval;
                 }
                 return self.raw_eval_cached(pos, ply);
             }
-            return if in_check { DRAW } else { self.eval(pos, ply) };
+            return DRAW;
         }
 
         let key = pos.key();
@@ -1215,17 +1208,15 @@ impl Searcher {
             static_eval = tt_entry.map_or_else(|| self.raw_eval_cached(pos, ply), |e| e.eval);
             best_score = self.corrected(pos, static_eval);
             if best_score >= beta {
-                if self.features.fix_eval_cache {
-                    self.tt.store(
-                        key,
-                        Move::NONE,
-                        score_to_tt(best_score, ply as i32),
-                        static_eval,
-                        0,
-                        Bound::Lower,
-                        false,
-                    );
-                }
+                self.tt.store(
+                    key,
+                    Move::NONE,
+                    score_to_tt(best_score, ply as i32),
+                    static_eval,
+                    0,
+                    Bound::Lower,
+                    false,
+                );
                 return best_score;
             }
             alpha = alpha.max(best_score);
@@ -1501,27 +1492,13 @@ mod tests {
     }
 
     #[test]
-    fn eval_cache_respects_switch_and_is_cleared() {
+    fn eval_cache_is_filled_and_cleared() {
         let pos = Position::startpos();
         let mut s = searcher_with_hash(4);
         s.set_network(None);
 
-        // Domyślnie poprawka wyłączona: wynik jak eval(), cache pozostaje pusty.
-        assert!(!s.features().fix_eval_cache);
+        // Wypełnia cache, a drugie odwołanie zwraca zapisany wynik.
         let expected = s.eval(&pos, 1);
-        assert_eq!(s.raw_eval_cached(&pos, 1), expected);
-        assert_eq!(s.eval_cache[1], None);
-        // Wyłączona: wpis z pasującym kluczem nie jest czytany ani nadpisywany.
-        s.eval_cache[1] = Some((pos.key(), expected + 7));
-        assert_eq!(s.raw_eval_cached(&pos, 1), expected);
-        assert_eq!(s.eval_cache[1], Some((pos.key(), expected + 7)));
-        s.eval_cache[1] = None;
-
-        // Włączona: wypełnia cache, a drugie odwołanie zwraca zapisany wynik.
-        s.set_features(Features {
-            fix_eval_cache: true,
-            ..Features::default()
-        });
         let v = s.raw_eval_cached(&pos, 1);
         assert_eq!(v, expected);
         assert_eq!(s.eval_cache[1], Some((pos.key(), v)));
@@ -1551,10 +1528,6 @@ mod tests {
 
     #[test]
     fn eval_cache_search_is_legal_and_deterministic() {
-        let features = Features {
-            fix_eval_cache: true,
-            ..Features::default()
-        };
         for fen in [chess::STARTPOS_FEN, "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"] {
             let root = Position::from_fen(fen).unwrap();
             let mut results = Vec::new();
@@ -1562,7 +1535,6 @@ mod tests {
                 let mut pos = root.clone();
                 let mut s = searcher_with_hash(4);
                 s.set_network(None);
-                s.set_features(features);
                 let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
                 assert!(r.depth >= 4, "{fen}: {r:?}");
                 assert!(
@@ -1579,10 +1551,6 @@ mod tests {
     #[test]
     fn eval_cache_nnue_search_is_legal_and_deterministic() {
         let net = Some(Arc::new(nnue::random_network(32, 9)));
-        let features = Features {
-            fix_eval_cache: true,
-            ..Features::default()
-        };
         for fen in [chess::STARTPOS_FEN, "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"] {
             let root = Position::from_fen(fen).unwrap();
             let mut results = Vec::new();
@@ -1590,7 +1558,6 @@ mod tests {
                 let mut pos = root.clone();
                 let mut s = searcher_with_hash(4);
                 s.set_network(net.clone());
-                s.set_features(features);
                 let r = s.search(&mut pos, &Limits::depth(4), &mut |_| {});
                 assert!(r.depth >= 1, "{fen}: {r:?}");
                 assert!(
@@ -1605,19 +1572,15 @@ mod tests {
     }
 
     #[test]
-    fn qsearch_stand_pat_fix_eval_cache_stores_lower_bound_tt() {
+    fn qsearch_stand_pat_stores_lower_bound_tt() {
         let fen = "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1";
         let root = Position::from_fen(fen).unwrap();
         assert!(!root.in_check());
         let raw_eval = crate::eval::evaluate(&root);
 
-        // Włączona: stand-pat zapisuje wpis TT z depth 0, Bound::Lower i surową oceną.
+        // Stand-pat zapisuje wpis TT z depth 0, Bound::Lower i surową oceną.
         let mut s = searcher_with_hash(1);
         s.set_network(None);
-        s.set_features(Features {
-            fix_eval_cache: true,
-            ..Features::default()
-        });
         let mut pos = root.clone();
         let score = s.qsearch(&mut pos, -30_001, -30_000, 1);
         assert_eq!(score, raw_eval);
@@ -1628,17 +1591,6 @@ mod tests {
         assert_eq!(e.bound, Bound::Lower);
         assert_eq!(e.eval, raw_eval);
         assert_eq!(e.mv, Move::NONE);
-
-        // Wyłączona: fresh Searcher/TT nie zapisuje wpisu stand-pat.
-        let mut off = searcher_with_hash(1);
-        off.set_network(None);
-        off.set_features(Features::default());
-        let mut pos = root.clone();
-        assert_eq!(off.qsearch(&mut pos, -30_001, -30_000, 1), raw_eval);
-        assert!(
-            off.tt.probe(root.key()).is_none(),
-            "wyłączony przełącznik nie może zapisywać stand-patu do TT"
-        );
     }
 
     #[test]

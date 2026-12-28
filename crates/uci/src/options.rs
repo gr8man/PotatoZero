@@ -118,11 +118,6 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Check { default: false },
         clears_tt: false,
     },
-    Spec {
-        name: "FixEvalCache",
-        kind: Kind::Check { default: false },
-        clears_tt: false,
-    },
     // Ablation: comma-separated heuristics to switch off (nmp, rfp, futility, razoring,
     // probcut, singular, lmp, lmr, histprune, see, qsee, iir, corrhist). Empty = all on.
     Spec {

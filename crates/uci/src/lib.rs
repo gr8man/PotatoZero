@@ -334,7 +334,6 @@ impl Session {
             fix_singular_single_legal: self.options.check("FixSingular"),
             fix_corrhist_tb_guard: self.options.check("FixCorrHist"),
             fix_first_iteration_abort: self.options.check("FixFirstIteration"),
-            fix_eval_cache: self.options.check("FixEvalCache"),
             margin_pct: self.options.spin("PruneScale") as i32,
             tune: self.tune,
             ..engine::search::Features::default()
@@ -708,6 +707,7 @@ mod tests {
             "SyzygyProbeDepth",
             "SyzygyProbeLimit",
             "Syzygy50MoveRule",
+            "FixEvalCache",
         ] {
             assert!(!out.contains(removed), "usunięta opcja {removed} w uci");
         }
@@ -718,7 +718,6 @@ mod tests {
             "FixSingular",
             "FixCorrHist",
             "FixFirstIteration",
-            "FixEvalCache",
         ] {
             assert!(
                 out.contains(&format!("option name {name} type check default false")),
@@ -739,7 +738,6 @@ mod tests {
         assert!(!f.fix_singular_single_legal);
         assert!(!f.fix_corrhist_tb_guard);
         assert!(!f.fix_first_iteration_abort);
-        assert!(!f.fix_eval_cache);
 
         assert_eq!(
             s.handle("setoption name FixPvHistory value true"),
@@ -771,11 +769,6 @@ mod tests {
             Flow::Continue
         );
         assert!(s.features().fix_first_iteration_abort);
-        assert_eq!(
-            s.handle("setoption name FixEvalCache value true"),
-            Flow::Continue
-        );
-        assert!(s.features().fix_eval_cache);
         assert!(s.features().nmp && s.features().corrhist);
         assert_eq!(
             s.handle("setoption name Ablate value nmp, CorrHist"),
@@ -803,7 +796,6 @@ mod tests {
         let searcher = s.searcher.as_ref().expect("searcher po wait()");
         assert_eq!(searcher.features(), s.features());
         assert!(searcher.features().fix_first_iteration_abort);
-        assert!(searcher.features().fix_eval_cache);
 
         let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert!(!out.contains("nieznana opcja"), "{out}");
@@ -844,6 +836,7 @@ mod tests {
             "SyzygyProbeDepth",
             "SyzygyProbeLimit",
             "Syzygy50MoveRule",
+            "FixEvalCache",
         ] {
             let line = format!("setoption name {removed} value 2");
             let (out, flow) = run(&[line.as_str()]);

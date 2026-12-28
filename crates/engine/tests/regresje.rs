@@ -345,7 +345,6 @@ fn features_all_disabled_still_searches_legally() {
     assert!(!default.fix_singular_single_legal);
     assert!(!default.fix_corrhist_tb_guard);
     assert!(!default.fix_first_iteration_abort);
-    assert!(!default.fix_eval_cache);
 
     let features = Features {
         aspiration: false,
@@ -369,7 +368,6 @@ fn features_all_disabled_still_searches_legally() {
         fix_singular_single_legal: false,
         fix_corrhist_tb_guard: false,
         fix_first_iteration_abort: false,
-        fix_eval_cache: false,
         margin_pct: 100,
         tune: engine::tune::Tune::default(),
     };
