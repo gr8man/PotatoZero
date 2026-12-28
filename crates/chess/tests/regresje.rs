@@ -1,6 +1,6 @@
 //! Błędy, które w chess_v2 wracały w kolejnych audytach (PLAN.md część 1C i 4).
 
-use chess::{Move, PieceType, Position, Square, generate_legal};
+use chess::{Move, MoveKind, PieceType, Position, Square, generate_legal};
 
 fn play(pos: &mut Position, moves: &[&str]) -> Vec<Move> {
     moves
@@ -112,6 +112,118 @@ fn null_move_clears_en_passant_and_restores_it() {
     assert_eq!(pos.ep_square(), None);
     pos.undo_null_move();
     assert_eq!((pos.to_fen(), pos.key()), (fen, key));
+}
+
+// ---------- parse_uci_move ----------
+
+#[test]
+fn parse_uci_move_accepts_uppercase_and_whitespace() {
+    let pos = Position::startpos();
+    let e2e4 = mv(&pos, "e2e4");
+    assert_eq!(pos.parse_uci_move("  E2E4 "), Some(e2e4));
+    assert_eq!(pos.parse_uci_move("E2e4\t"), Some(e2e4));
+    let p = Position::from_fen("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+    let promo = p
+        .parse_uci_move("B7B8Q")
+        .expect("promocja wielkimi literami");
+    assert_eq!(promo.kind(), MoveKind::Promotion);
+    assert_eq!(promo.promo(), PieceType::Queen);
+    assert_eq!(p.move_to_uci(promo), "b7b8q");
+}
+
+#[test]
+fn parse_uci_move_rejects_malformed_input() {
+    let pos = Position::startpos();
+    for s in [
+        "", " ", "e2e", "e2e44", "i2i4", "e2e9", "e2e4x", "e2é4", "e2 e4", "e2e4\nq", "0000",
+    ] {
+        assert_eq!(pos.parse_uci_move(s), None, "powinno odrzucić `{s}`");
+    }
+}
+
+#[test]
+fn parse_uci_move_validates_promotion_piece() {
+    let pos = Position::from_fen("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1").unwrap();
+    for (c, pt) in [
+        ("q", PieceType::Queen),
+        ("r", PieceType::Rook),
+        ("b", PieceType::Bishop),
+        ("n", PieceType::Knight),
+    ] {
+        for ch in [c.to_string(), c.to_uppercase()] {
+            let s = format!("b7b8{ch}");
+            let m = pos
+                .parse_uci_move(&s)
+                .unwrap_or_else(|| panic!("nielegalna promocja {s}"));
+            assert_eq!(m.kind(), MoveKind::Promotion);
+            assert_eq!(m.promo(), pt);
+        }
+    }
+    for bad in ["b7b8k", "b7b8K", "b7b8p", "b7b8x", "b7b8"] {
+        assert_eq!(pos.parse_uci_move(bad), None, "`{bad}`");
+    }
+    // Litera promocji przy zwykłym ruchu też jest odrzucana.
+    assert_eq!(Position::startpos().parse_uci_move("e2e4q"), None);
+}
+
+#[test]
+fn parse_uci_move_requires_legality() {
+    let pos = Position::startpos();
+    assert_eq!(pos.parse_uci_move("e2e5"), None, "pion nie skacze o 3 pola");
+    assert_eq!(pos.parse_uci_move("e7e5"), None, "ruch czarnych");
+    assert_eq!(pos.parse_uci_move("e4d5"), None, "puste pole");
+    // Pion na linii szachu może iść wzdłuż niej (nadal zasłania króla).
+    let pinned_pawn = Position::from_fen("4r2k/8/8/8/8/8/4P3/4K3 w - - 0 1").unwrap();
+    assert!(pinned_pawn.parse_uci_move("e2e4").is_some());
+    // Skoczek związany wieżą na linii 1 nie może zejść z linii.
+    let pinned_knight = Position::from_fen("7k/8/8/8/8/8/8/rNK5 w - - 0 1").unwrap();
+    assert_eq!(pinned_knight.parse_uci_move("b1d2"), None);
+    assert_eq!(pinned_knight.parse_uci_move("b1a3"), None);
+    assert!(pinned_knight.parse_uci_move("c1b2").is_some());
+}
+
+#[test]
+fn parse_uci_move_standard_castling_king_takes_rook_encoding() {
+    let pos = Position::from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").unwrap();
+    let e1 = Square::new(4, 0);
+    let oo = Move::castling(e1, Square::new(7, 0));
+    let ooo = Move::castling(e1, Square::new(0, 0));
+    assert_eq!(pos.parse_uci_move("e1g1"), Some(oo));
+    assert_eq!(pos.parse_uci_move("e1c1"), Some(ooo));
+    assert_eq!(
+        pos.parse_uci_move("e1g1").unwrap().kind(),
+        MoveKind::Castling
+    );
+    assert_eq!(pos.move_to_uci(oo), "e1g1");
+    assert_eq!(pos.move_to_uci(ooo), "e1c1");
+    assert_eq!(pos.parse_uci_move("e1h1"), None, "wieża zamiast pola króla");
+    assert_eq!(pos.parse_uci_move("e1a1"), None);
+    // Bez praw do roszady e1g1 nie jest ruchem.
+    let no_rights = Position::from_fen("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1").unwrap();
+    assert_eq!(no_rights.parse_uci_move("e1g1"), None);
+}
+
+#[test]
+fn parse_uci_move_encodes_en_passant() {
+    let pos = Position::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2").unwrap();
+    let ep = Move::en_passant(Square::new(4, 4), Square::new(3, 5));
+    let m = pos.parse_uci_move("e5d6").expect("bicie w przelocie");
+    assert_eq!(m, ep);
+    assert_eq!(m.kind(), MoveKind::EnPassant);
+    assert_eq!(pos.parse_uci_move("E5D6"), Some(ep));
+    assert_eq!(pos.move_to_uci(ep), "e5d6");
+    assert_eq!(pos.parse_uci_move(&pos.move_to_uci(ep)), Some(ep));
+    // Zwykły ruch na to samo pole (bez typu ep) nie istnieje.
+    assert_ne!(m, Move::new(Square::new(4, 4), Square::new(3, 5)));
+}
+
+#[test]
+fn parse_uci_move_rejects_null_move() {
+    let pos = Position::startpos();
+    assert_eq!(pos.parse_uci_move("0000"), None);
+    assert_eq!(pos.parse_uci_move("a1a1"), None);
+    assert_eq!(pos.move_to_uci(Move::NONE), "0000");
+    assert_eq!(pos.parse_uci_move(&pos.move_to_uci(Move::NONE)), None);
 }
 
 // ---------- SEE ----------

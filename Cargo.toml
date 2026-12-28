@@ -14,8 +14,8 @@ engine = { path = "crates/engine" }
 nnue = { path = "crates/nnue" }
 
 [workspace.lints.rust]
-# `unsafe` tylko w modułach `simd` i `tt`, każdy z `#[allow(unsafe_code)]` i testem zgodności
-# ze ścieżką bez `unsafe` (PLAN.md, część 1D).
+# `unsafe` dozwolone wyłącznie przez jawne `#[allow(unsafe_code)]` na module/funkcji/bloku,
+# z komentarzem SAFETY i pokryciem testami (PLAN.md, część 1D).
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
 

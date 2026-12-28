@@ -8,8 +8,7 @@
 
 use crate::attacks::{
     Squares, aligned, attacks, between, bishop_attacks, bishop_pseudo_attacks, king_attacks,
-    knight_attacks, lsb, more_than_one, pawn_attacks, pawn_attacks_bb, rook_attacks,
-    rook_pseudo_attacks,
+    knight_attacks, lsb, more_than_one, pawn_attacks, rook_attacks, rook_pseudo_attacks,
 };
 use crate::types::{Bitboard, Color, Move, MoveKind, Piece, PieceType, Square};
 use crate::zobrist::{KEYS, piece_key};
@@ -552,31 +551,6 @@ impl Position {
         cs[Rook.idx()] = rook_attacks(ksq, occ);
         cs[Queen.idx()] = cs[Bishop.idx()] | cs[Rook.idx()];
         cs
-    }
-
-    /// Wszystkie pola atakowane przez bierki koloru `c` przy zajętości `occ`.
-    pub(crate) fn attack_map(&self, c: Color, occ: Bitboard) -> Bitboard {
-        use PieceType::*;
-        let pieces = self.pieces_c(c);
-        let mut attacks = pawn_attacks_bb(c, pieces & self.pieces_t(Pawn));
-        for sq in Squares(pieces & self.pieces_t(Knight)) {
-            attacks |= knight_attacks(sq);
-        }
-        for sq in Squares(pieces & (self.pieces_t(Bishop) | self.pieces_t(Queen))) {
-            attacks |= bishop_attacks(sq, occ);
-        }
-        for sq in Squares(pieces & (self.pieces_t(Rook) | self.pieces_t(Queen))) {
-            attacks |= rook_attacks(sq, occ);
-        }
-        attacks |= king_attacks(self.king_sq(c));
-        attacks
-    }
-
-    /// Pola atakowane przez przeciwnika z pominięciem własnego króla (x-ray dla ruchów króla).
-    /// Liczone na żądanie (generator legalny), poza gorącym `CheckInfo` wyszukiwania.
-    pub(crate) fn king_danger(&self) -> Bitboard {
-        let occ = self.occupied() ^ self.pieces_ct(self.stm, PieceType::King);
-        self.attack_map(!self.stm, occ)
     }
 
     /// Związania (`blockers`/`pinners`) oraz pola szachów (`check_squares`) dla bieżącego stanu.

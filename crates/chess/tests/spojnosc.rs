@@ -350,6 +350,65 @@ fn insufficient_material() {
 }
 
 #[test]
+fn has_legal_move_matches_generate_legal() {
+    fn check(pos: &mut Position) {
+        pos.ensure_check_info();
+        let legal = generate_legal(pos);
+        let count = legal.len();
+        assert_eq!(
+            chess::has_legal_move(pos),
+            count > 0,
+            "has_legal_move != !generate_legal.is_empty() w {}",
+            pos.to_fen()
+        );
+        if count > 0 {
+            assert!(count > 0);
+            for &m in legal.iter() {
+                assert!(
+                    chess::is_pseudo_legal(pos, m) && pos.is_legal(m),
+                    "legalny ruch {m:?} nie jest pseudolegalny/legalny w {}",
+                    pos.to_fen()
+                );
+            }
+        }
+    }
+
+    let book = include_str!("../../../books/chess960.epd");
+    let mut positions = Vec::new();
+    let mut start = Position::startpos();
+    start.ensure_check_info();
+    positions.push(start);
+    for line in book.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut pos = Position::from_fen(line).unwrap();
+        pos.chess960 = true;
+        pos.ensure_check_info();
+        positions.push(pos);
+    }
+    assert!(positions.len() > 1, "książka chess960 jest pusta");
+
+    for pos in positions.iter_mut() {
+        check(pos);
+    }
+
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    for pos in positions.iter_mut().skip(1).take(5) {
+        for _ in 0..10 {
+            check(pos);
+            let legal = generate_legal(pos);
+            if legal.is_empty() {
+                break;
+            }
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let m = legal.as_slice()[(rng % legal.len() as u64) as usize];
+            pos.do_move(m);
+            pos.ensure_check_info();
+        }
+    }
+}
+
+#[test]
 fn stalemate_and_checkmate_have_no_moves() {
     let stalemate = Position::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1").unwrap();
     assert!(!stalemate.in_check() && generate_legal(&stalemate).is_empty());

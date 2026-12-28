@@ -9,7 +9,8 @@ pub mod options;
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 use chess::{Move, Position, perft_divide};
@@ -113,9 +114,10 @@ pub fn info_line(info: &Info, pos: &Position) -> String {
     );
     if !info.pv.is_empty() {
         let mut p = pos.clone();
+        p.ensure_check_info();
         let mut pv = String::new();
         for &m in &info.pv {
-            if !chess::generate_legal(&p).contains(m) {
+            if !(chess::is_pseudo_legal(&p, m) && p.is_legal(m)) {
                 break;
             }
             pv.push(' ');
@@ -130,6 +132,103 @@ pub fn info_line(info: &Info, pos: &Position) -> String {
     s
 }
 
+/// Zadanie wyszukiwania wykonywane przez stały wątek.
+struct SearchJob {
+    searcher: Searcher,
+    pos: Position,
+    limits: Limits,
+    out: Output,
+    stop: Arc<AtomicBool>,
+    stop_signal: Arc<(Mutex<()>, Condvar)>,
+    busy: Arc<AtomicBool>,
+    done: Sender<Result<Searcher, ()>>,
+}
+
+enum Job {
+    Search(Box<SearchJob>),
+    Quit,
+}
+
+struct Worker {
+    tx: Sender<Job>,
+    handle: JoinHandle<()>,
+}
+
+/// Stały wątek wyszukiwania (stos 64 MB), tworzony przy pierwszym `go`.
+fn spawn_worker() -> std::io::Result<Worker> {
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::Builder::new()
+        .name("search".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || worker_loop(rx))?;
+    Ok(Worker { tx, handle })
+}
+
+fn worker_loop(rx: Receiver<Job>) {
+    while let Ok(job) = rx.recv() {
+        match job {
+            Job::Search(job) => run_search(*job),
+            Job::Quit => break,
+        }
+    }
+}
+
+fn run_search(job: SearchJob) {
+    let SearchJob {
+        mut searcher,
+        mut pos,
+        limits,
+        out,
+        stop,
+        stop_signal,
+        busy,
+        done,
+    } = job;
+    // Panika w wyszukiwaniu nie może zabić stałego wątku: sesja dostaje `Err(())`
+    // i odtwarza `Searcher` jak przy dotychczasowym niepowodzeniu `join`.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let root = pos.clone();
+        let r = searcher.search(&mut pos, &limits, &mut |info| {
+            emit(&out, format_args!("{}", info_line(info, &root)));
+        });
+        // `go infinite` / `go ponder`: bestmove dopiero po stop (wymóg UCI).
+        if limits.infinite || limits.ponder {
+            let (lock, cv) = &*stop_signal;
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = cv
+                .wait_while(guard, |_| !stop.load(Ordering::Relaxed))
+                .unwrap_or_else(|e| e.into_inner());
+        }
+        let best = root.move_to_uci(r.best);
+        let mut ponder = None;
+        if r.ponder != Move::NONE {
+            let mut p = root.clone();
+            p.ensure_check_info();
+            if chess::is_pseudo_legal(&p, r.best) && p.is_legal(r.best) {
+                p.do_move(r.best);
+                if chess::is_pseudo_legal(&p, r.ponder) && p.is_legal(r.ponder) {
+                    ponder = Some(p.move_to_uci(r.ponder));
+                }
+            }
+        }
+        match ponder {
+            Some(pv) => emit(&out, format_args!("bestmove {best} ponder {pv}")),
+            None => emit(&out, format_args!("bestmove {best}")),
+        }
+        searcher
+    }));
+    // `busy` gaśnie przed wysłaniem wyniku, żeby `wait()` widział już spokój wątku.
+    busy.store(false, Ordering::Release);
+    match result {
+        Ok(searcher) => {
+            let _ = done.send(Ok(searcher));
+        }
+        Err(_) => {
+            let _ = done.send(Err(()));
+        }
+    }
+}
+
 /// Stan sesji UCI.
 pub struct Session {
     pub options: options::Options,
@@ -137,8 +236,11 @@ pub struct Session {
     out: Output,
     tt: Arc<Tt>,
     stop: Arc<AtomicBool>,
+    stop_signal: Arc<(Mutex<()>, Condvar)>,
     searcher: Option<Searcher>,
-    thread: Option<JoinHandle<Searcher>>,
+    worker: Option<Worker>,
+    pending: Option<Receiver<Result<Searcher, ()>>>,
+    busy: Arc<AtomicBool>,
     /// Tunable search constants (`T_*` options, SPSA).
     tune: engine::tune::Tune,
     /// Search parameters stored with the current net (`nnue::params`).
@@ -150,7 +252,7 @@ pub struct Session {
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Session")
-            .field("searching", &self.thread.is_some())
+            .field("searching", &self.pending.is_some())
             .finish()
     }
 }
@@ -167,8 +269,11 @@ impl Session {
             out,
             tt,
             stop,
+            stop_signal: Arc::new((Mutex::new(()), Condvar::new())),
             searcher: Some(searcher),
-            thread: None,
+            worker: None,
+            pending: None,
+            busy: Arc::new(AtomicBool::new(false)),
             tune: engine::tune::Tune::default(),
             net_params: nnue::params::embedded(),
             explicit: std::collections::HashSet::new(),
@@ -181,11 +286,22 @@ impl Session {
 
     /// Czeka na koniec wyszukiwania (bez przerywania go).
     pub fn wait(&mut self) {
-        if let Some(h) = self.thread.take() {
-            match h.join() {
-                Ok(s) => self.searcher = Some(s),
-                Err(_) => {
+        if let Some(rx) = self.pending.take() {
+            match rx.recv() {
+                Ok(Ok(s)) => self.searcher = Some(s),
+                Ok(Err(())) => {
                     // Panika w wątku wyszukiwania: nowy stan, żeby sesja działała dalej.
+                    self.busy.store(false, Ordering::Release);
+                    self.say(format_args!("info string błąd: wątek wyszukiwania upadł"));
+                    self.searcher =
+                        Some(Searcher::new(Arc::clone(&self.tt), Arc::clone(&self.stop)));
+                }
+                Err(_) => {
+                    // Kanał wyniku zamknięty: stały wątek zginął, następne `go` go odtworzy.
+                    if let Some(w) = self.worker.take() {
+                        let _ = w.handle.join();
+                    }
+                    self.busy.store(false, Ordering::Release);
                     self.say(format_args!("info string błąd: wątek wyszukiwania upadł"));
                     self.searcher =
                         Some(Searcher::new(Arc::clone(&self.tt), Arc::clone(&self.stop)));
@@ -196,7 +312,12 @@ impl Session {
 
     /// Przerywa wyszukiwanie i czeka na `bestmove`.
     pub fn stop_and_wait(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let (lock, cv) = &*self.stop_signal;
+        {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.stop.store(true, Ordering::Relaxed);
+            cv.notify_all();
+        }
         self.wait();
     }
 
@@ -315,7 +436,7 @@ impl Session {
     }
 
     fn setoption(&mut self, args: &str) {
-        if self.thread.as_ref().is_some_and(|h| !h.is_finished()) {
+        if self.pending.is_some() && self.busy.load(Ordering::Relaxed) {
             return self.say(format_args!(
                 "info string błąd: nie można zmieniać opcji podczas wyszukiwania"
             ));
@@ -421,6 +542,29 @@ impl Session {
         }
     }
 
+    /// Wysyła zadanie do stałego wątku, w razie potrzeby tworząc go (lub odtwarzając
+    /// po śmierci kanału).
+    fn send_job(&mut self, mut job: Box<SearchJob>) -> Result<(), std::io::Error> {
+        for attempt in 0..2 {
+            if self.worker.is_none() {
+                self.worker = Some(spawn_worker()?);
+            }
+            let tx = &self.worker.as_ref().expect("worker obecny").tx;
+            match tx.send(Job::Search(job)) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::SendError(Job::Search(returned))) => {
+                    job = returned;
+                    self.worker = None;
+                    if attempt == 1 {
+                        return Err(std::io::Error::other("kanał wątku zamknięty"));
+                    }
+                }
+                Err(_) => unreachable!("send_job wysyła zawsze Job::Search"),
+            }
+        }
+        unreachable!()
+    }
+
     fn go(&mut self, args: &str) {
         // Czas liczy się od odebrania `go` (także zatrzymanie poprzedniego wyszukiwania).
         let start = std::time::Instant::now();
@@ -436,42 +580,23 @@ impl Session {
         searcher.move_overhead = self.options.spin("Move Overhead").max(0) as u64;
         searcher.set_features(self.features());
         self.stop.store(false, Ordering::Relaxed);
-        let mut pos = self.pos.clone();
-        let out = Arc::clone(&self.out);
-        let stop = Arc::clone(&self.stop);
-        let spawned = std::thread::Builder::new()
-            .name("search".into())
-            .stack_size(64 * 1024 * 1024)
-            .spawn(move || {
-                let root = pos.clone();
-                let r = searcher.search(&mut pos, &limits, &mut |info| {
-                    emit(&out, format_args!("{}", info_line(info, &root)));
-                });
-                // `go infinite` / `go ponder`: bestmove dopiero po stop (wymóg UCI).
-                if limits.infinite || limits.ponder {
-                    while !stop.load(Ordering::Relaxed) {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                    }
-                }
-                let best = root.move_to_uci(r.best);
-                let mut ponder = None;
-                if r.ponder != Move::NONE && chess::generate_legal(&root).contains(r.best) {
-                    let mut p = root.clone();
-                    p.do_move(r.best);
-                    if chess::generate_legal(&p).contains(r.ponder) {
-                        ponder = Some(p.move_to_uci(r.ponder));
-                    }
-                }
-                match ponder {
-                    Some(pv) => emit(&out, format_args!("bestmove {best} ponder {pv}")),
-                    None => emit(&out, format_args!("bestmove {best}")),
-                }
-                searcher
-            });
-        match spawned {
-            Ok(h) => self.thread = Some(h),
+        let (done_tx, done_rx) = mpsc::channel();
+        let job = Box::new(SearchJob {
+            searcher,
+            pos: self.pos.clone(),
+            limits,
+            out: Arc::clone(&self.out),
+            stop: Arc::clone(&self.stop),
+            stop_signal: Arc::clone(&self.stop_signal),
+            busy: Arc::clone(&self.busy),
+            done: done_tx,
+        });
+        self.busy.store(true, Ordering::Release);
+        match self.send_job(job) {
+            Ok(()) => self.pending = Some(done_rx),
             Err(e) => {
-                // Wątek się nie uruchomił; searcher przepadł razem z domknięciem.
+                // Wątek się nie uruchomił; searcher przepadł razem z zadaniem.
+                self.busy.store(false, Ordering::Release);
                 self.say(format_args!(
                     "info string błąd: nie można uruchomić wątku: {e}"
                 ));
@@ -517,6 +642,10 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop_and_wait();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.tx.send(Job::Quit);
+            let _ = worker.handle.join();
+        }
     }
 }
 
@@ -756,7 +885,7 @@ mod tests {
         assert_eq!(s.handle("position startpos"), Flow::Continue);
         assert_eq!(s.handle("go depth 1"), Flow::Continue);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !s.thread.as_ref().is_some_and(|h| h.is_finished()) {
+        while s.busy.load(Ordering::Relaxed) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "wyszukiwanie nie zakończyło się w czasie"
@@ -770,7 +899,7 @@ mod tests {
         assert_eq!(s.options.spin("Move Overhead"), 50);
         assert_eq!(s.handle("isready"), Flow::Continue);
         s.wait();
-        assert!(s.thread.is_none(), "wait musi dołączyć wątek wyszukiwania");
+        assert!(s.pending.is_none(), "wait musi dołączyć wątek wyszukiwania");
         let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
         assert!(!out.contains("podczas wyszukiwania"), "{out}");
         assert!(out.contains("bestmove "), "{out}");

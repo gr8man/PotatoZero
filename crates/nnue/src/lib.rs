@@ -216,6 +216,161 @@ pub struct V4Weights {
     pub b1: [i32; OUTPUT_BUCKETS],
 }
 
+/// Wektor `i16` wyrównany do 64 B (wiersze `w0` mają rozmiar `H * 2` B; wyrównanie
+/// usuwa dzielone ładowania 32 B z wierszy `w0` w jądrze AVX2).
+pub struct AlignedI16 {
+    ptr: std::ptr::NonNull<i16>,
+    len: usize,
+}
+
+// SAFETY: bufor jest niezmienny po utworzeniu, dostęp tylko przez `&[i16]`.
+#[allow(unsafe_code)]
+unsafe impl Send for AlignedI16 {}
+#[allow(unsafe_code)]
+unsafe impl Sync for AlignedI16 {}
+
+impl AlignedI16 {
+    /// Kopiuje `src` do bufora wyrównanego do 64 B.
+    #[allow(unsafe_code)]
+    pub fn from_slice(src: &[i16]) -> Self {
+        if src.is_empty() {
+            return Self {
+                ptr: std::ptr::NonNull::dangling(),
+                len: 0,
+            };
+        }
+        let layout = std::alloc::Layout::from_size_align(src.len() * 2, 64).expect("layout w0");
+        // SAFETY: layout ma niezerowy rozmiar; wskaźnik sprawdzany na null.
+        let p = unsafe { std::alloc::alloc(layout) } as *mut i16;
+        assert!(!p.is_null(), "brak pamięci na w0");
+        // SAFETY: `p` wskazuje `src.len()` elementów `i16`.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), p, src.len()) };
+        Self {
+            ptr: std::ptr::NonNull::new(p).expect("niepusty w0"),
+            len: src.len(),
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[i16] {
+        // SAFETY: `ptr` wskazuje `len` zainicjalizowanych elementów `i16`.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::slice::from_raw_parts(self.ptr.as_ptr(), self.len)
+        }
+    }
+
+    #[inline]
+    pub fn as_ptr(&self) -> *const i16 {
+        self.ptr.as_ptr()
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Default for AlignedI16 {
+    fn default() -> Self {
+        Self {
+            ptr: std::ptr::NonNull::dangling(),
+            len: 0,
+        }
+    }
+}
+
+impl Drop for AlignedI16 {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.len != 0 {
+            let layout = std::alloc::Layout::from_size_align(self.len * 2, 64).expect("layout w0");
+            // SAFETY: bufor zaalokowany w `from_slice` z tym samym layoutem.
+            unsafe { std::alloc::dealloc(self.ptr.as_ptr().cast::<u8>(), layout) };
+        }
+    }
+}
+
+impl Clone for AlignedI16 {
+    fn clone(&self) -> Self {
+        Self::from_slice(self.as_slice())
+    }
+}
+
+impl PartialEq for AlignedI16 {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for AlignedI16 {}
+
+impl std::fmt::Debug for AlignedI16 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl std::ops::Deref for AlignedI16 {
+    type Target = [i16];
+
+    fn deref(&self) -> &[i16] {
+        self.as_slice()
+    }
+}
+
+impl std::ops::Index<std::ops::Range<usize>> for AlignedI16 {
+    type Output = [i16];
+
+    fn index(&self, index: std::ops::Range<usize>) -> &[i16] {
+        &self.as_slice()[index]
+    }
+}
+
+impl std::ops::Index<std::ops::RangeTo<usize>> for AlignedI16 {
+    type Output = [i16];
+
+    fn index(&self, index: std::ops::RangeTo<usize>) -> &[i16] {
+        &self.as_slice()[index]
+    }
+}
+
+impl std::ops::Index<std::ops::RangeFrom<usize>> for AlignedI16 {
+    type Output = [i16];
+
+    fn index(&self, index: std::ops::RangeFrom<usize>) -> &[i16] {
+        &self.as_slice()[index]
+    }
+}
+
+impl std::ops::Index<usize> for AlignedI16 {
+    type Output = i16;
+
+    fn index(&self, index: usize) -> &i16 {
+        &self.as_slice()[index]
+    }
+}
+
+impl<'a> IntoIterator for &'a AlignedI16 {
+    type Item = &'a i16;
+    type IntoIter = std::slice::Iter<'a, i16>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl From<Vec<i16>> for AlignedI16 {
+    fn from(v: Vec<i16>) -> Self {
+        Self::from_slice(&v)
+    }
+}
+
 /// Sieć wczytana do pamięci (wagi skwantowane jak w bullecie).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Network {
@@ -224,7 +379,7 @@ pub struct Network {
     pub scale: i32,
     pub qa: i32,
     pub qb: i32,
-    pub w0: Vec<i16>,
+    pub w0: AlignedI16,
     pub b0: Vec<i16>,
     pub w1: Vec<i16>,
     pub b1: i32,
@@ -471,7 +626,7 @@ impl Network {
                     scale,
                     qa,
                     qb,
-                    w0: read_i16s(w0),
+                    w0: read_i16s(w0).into(),
                     b0: read_i16s(b0),
                     w1: read_i16s(w1),
                     b1: i32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]),
@@ -525,7 +680,7 @@ impl Network {
                     scale,
                     qa,
                     qb,
-                    w0,
+                    w0: w0.into(),
                     b0,
                     w1: Vec::new(),
                     b1: 0,
@@ -568,7 +723,7 @@ impl Network {
                     scale,
                     qa,
                     qb,
-                    w0: read_i16s(w0b),
+                    w0: read_i16s(w0b).into(),
                     b0: read_i16s(b0b),
                     w1: Vec::new(),
                     b1: 0,
@@ -614,7 +769,7 @@ impl Network {
                     scale,
                     qa,
                     qb,
-                    w0: read_i16s(w0b),
+                    w0: read_i16s(w0b).into(),
                     b0: read_i16s(b0b),
                     w1: Vec::new(),
                     b1: 0,
@@ -690,7 +845,7 @@ impl Network {
             scale,
             qa,
             qb,
-            w0: w0.to_vec(),
+            w0: AlignedI16::from_slice(w0),
             b0: b0.to_vec(),
             w1: Vec::new(),
             b1: 0,
@@ -749,7 +904,7 @@ impl Network {
             scale,
             qa,
             qb,
-            w0: w0.to_vec(),
+            w0: AlignedI16::from_slice(w0),
             b0: b0.to_vec(),
             w1: Vec::new(),
             b1: 0,
@@ -811,7 +966,7 @@ impl Network {
             scale,
             qa,
             qb,
-            w0: w0.to_vec(),
+            w0: AlignedI16::from_slice(w0),
             b0: b0.to_vec(),
             w1: Vec::new(),
             b1: 0,
@@ -6133,7 +6288,7 @@ __pznn_v3_l1_block8_asm:
                     scale,
                     qa,
                     qb,
-                    w0: vec![0; super::super::INPUTS],
+                    w0: vec![0; super::super::INPUTS].into(),
                     b0: vec![0],
                     w1: vec![0, 0],
                     b1,
@@ -7168,7 +7323,7 @@ pub fn random_network(hidden: usize, seed: u64) -> Network {
         scale: 400,
         qa: 255,
         qb: 64,
-        w0: (0..INPUTS * hidden).map(|_| next(60)).collect(),
+        w0: AlignedI16::from_slice(&(0..INPUTS * hidden).map(|_| next(60)).collect::<Vec<_>>()),
         b0: (0..hidden).map(|_| next(60)).collect(),
         w1: (0..2 * hidden).map(|_| next(100)).collect(),
         b1: i32::from(next(1000)),
@@ -7194,9 +7349,11 @@ pub fn random_network_v4(hidden: usize, seed: u64) -> Network {
         scale: 400,
         qa: 255,
         qb: 64,
-        w0: (0..INPUT_BUCKETS * INPUTS * hidden)
-            .map(|_| next(60))
-            .collect(),
+        w0: AlignedI16::from_slice(
+            &(0..INPUT_BUCKETS * INPUTS * hidden)
+                .map(|_| next(60))
+                .collect::<Vec<_>>(),
+        ),
         b0: (0..hidden).map(|_| next(60)).collect(),
         w1: Vec::new(),
         b1: 0,
@@ -7237,7 +7394,7 @@ pub fn random_network_v3(hidden: usize, seed: u64) -> Network {
         scale: 400,
         qa: 255,
         qb: 64,
-        w0,
+        w0: w0.into(),
         b0,
         w1: Vec::new(),
         b1: 0,
@@ -7275,6 +7432,37 @@ mod tests {
         let mut v2 = bytes;
         v2[4] = 9;
         assert!(Network::from_bytes(&v2).unwrap_err().contains("wersja"));
+    }
+
+    #[test]
+    fn aligned_i16_is_aligned_and_roundtrips() {
+        let empty = AlignedI16::default();
+        assert_eq!(empty.len(), 0);
+        assert!(empty.is_empty());
+        assert!(empty.as_slice().is_empty());
+
+        let src: Vec<i16> = (0..37).map(|i| (i * 13 - 200) as i16).collect();
+        let a = AlignedI16::from_slice(&src);
+        assert_eq!(a.len(), 37);
+        assert!(!a.is_empty());
+        assert_eq!(a.as_slice(), src.as_slice());
+        assert_eq!(&*a, src.as_slice());
+        assert_eq!(a.as_ptr() as usize % 64, 0);
+        assert_eq!(a[5], src[5]);
+        assert_eq!(&a[2..5], &src[2..5]);
+        assert_eq!(&a[..4], &src[..4]);
+        assert_eq!(&a[10..], &src[10..]);
+
+        let b = a.clone();
+        assert_eq!(a, b);
+        assert_eq!(b.as_slice(), src.as_slice());
+        assert_ne!(a.as_ptr(), b.as_ptr());
+        drop(a);
+        drop(b);
+
+        let c: AlignedI16 = src.clone().into();
+        assert_eq!(c.as_slice(), src.as_slice());
+        assert_eq!(c.as_ptr() as usize % 64, 0);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Podstawowe typy: kolor, figura, pole, ruch, lista ruchów.
 
 use std::fmt;
+use std::mem::MaybeUninit;
 
 /// Bitboard: bit `i` = pole `i` (a1 = 0, h8 = 63).
 pub type Bitboard = u64;
@@ -319,10 +320,11 @@ impl fmt::Debug for Move {
 /// Największa liczba ruchów w pozycji (znane maksimum to 218 dla legalnych pozycji).
 pub const MAX_MOVES: usize = 256;
 
-/// Lista ruchów na stosie.
+/// Lista ruchów na stosie. Pierwsze `len` elementów `moves` jest zainicjalizowane;
+/// reszta pozostaje niezainicjalizowana (unikamy zerowania 512 B przy `MoveList::new`).
 #[derive(Clone)]
 pub struct MoveList {
-    moves: [Move; MAX_MOVES],
+    moves: [MaybeUninit<Move>; MAX_MOVES],
     len: usize,
 }
 
@@ -336,15 +338,21 @@ impl MoveList {
     #[inline]
     pub const fn new() -> MoveList {
         MoveList {
-            moves: [Move::NONE; MAX_MOVES],
+            moves: [const { MaybeUninit::uninit() }; MAX_MOVES],
             len: 0,
         }
     }
 
     #[inline]
+    #[allow(unsafe_code)]
     pub fn push(&mut self, m: Move) {
-        debug_assert!(self.len < MAX_MOVES);
-        self.moves[self.len] = m;
+        assert!(self.len < MAX_MOVES, "MoveList: przekroczono MAX_MOVES");
+        // SAFETY: `len < MAX_MOVES` sprawdzone w runtime przez `assert!` powyżej,
+        // więc `get_unchecked_mut(len)` jest w granicach tablicy, a element `len`
+        // nie był jeszcze zainicjalizowany.
+        unsafe {
+            self.moves.get_unchecked_mut(self.len).write(m);
+        }
         self.len += 1;
     }
 
@@ -359,13 +367,18 @@ impl MoveList {
     }
 
     #[inline]
+    #[allow(unsafe_code)]
     pub fn as_slice(&self) -> &[Move] {
-        &self.moves[..self.len]
+        // SAFETY: pierwsze `self.len` elementów zostało zainicjalizowanych przez `push`
+        // (lub skopiowanych z pewnego `Move`); `len <= MAX_MOVES`.
+        unsafe { std::slice::from_raw_parts(self.moves.as_ptr().cast::<Move>(), self.len) }
     }
 
     #[inline]
+    #[allow(unsafe_code)]
     pub fn as_mut_slice(&mut self) -> &mut [Move] {
-        &mut self.moves[..self.len]
+        // SAFETY: jak w `as_slice`; `self.len` elementów jest zainicjalizowanych.
+        unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr().cast::<Move>(), self.len) }
     }
 
     #[inline]
@@ -390,12 +403,18 @@ impl MoveList {
     }
 
     /// Zostawia tylko ruchy spełniające warunek.
+    #[allow(unsafe_code)]
     pub fn retain(&mut self, mut keep: impl FnMut(Move) -> bool) {
+        let len = self.len;
+        // SAFETY: `len` pierwszych elementów jest zainicjalizowanych; `moves` ma
+        // co najmniej `len <= MAX_MOVES` elementów.
+        let slice =
+            unsafe { std::slice::from_raw_parts_mut(self.moves.as_mut_ptr().cast::<Move>(), len) };
         let mut j = 0;
-        for i in 0..self.len {
-            let m = self.moves[i];
+        for i in 0..len {
+            let m = slice[i];
             if keep(m) {
-                self.moves[j] = m;
+                slice[j] = m;
                 j += 1;
             }
         }
