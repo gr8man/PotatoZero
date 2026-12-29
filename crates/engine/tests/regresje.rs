@@ -143,6 +143,57 @@ fn limits_are_respected_from_first_iteration() {
 }
 
 #[test]
+fn tiny_clock_returns_legal_move_promptly_with_default_features() {
+    // Domyślne ustawienia (FixFirstIteration = true): 1 ms na zegarze nie może wisieć.
+    for fen in [chess::STARTPOS_FEN, engine::BENCH_FENS[3]] {
+        let mut pos = Position::from_fen(fen).unwrap();
+        let mut s = searcher_with_hash(1);
+        let start = Instant::now();
+        let r = s.search(&mut pos, &Limits::parse("wtime 1 btime 1"), &mut |_| {});
+        assert!(start.elapsed() < Duration::from_millis(1000), "{fen}");
+        assert!(generate_legal(&pos).contains(r.best), "{fen}: {:?}", r.best);
+    }
+}
+
+#[test]
+fn tiny_clocks_and_limits_finish_promptly_with_default_features() {
+    let cases = [
+        (chess::STARTPOS_FEN, "wtime 1 btime 1"),
+        (engine::BENCH_FENS[11], "wtime 1 btime 1"),
+        (chess::STARTPOS_FEN, "wtime 1 btime 1 movestogo 1"),
+        (chess::STARTPOS_FEN, "movetime 1"),
+        (chess::STARTPOS_FEN, "nodes 1"),
+    ];
+    let total_start = Instant::now();
+    for (fen, args) in cases {
+        let mut pos = Position::from_fen(fen).unwrap();
+        let mut s = searcher_with_hash(1);
+        assert!(s.features().fix_first_iteration_abort);
+        let case_start = Instant::now();
+        let limits = Limits::parse(args);
+        let r = s.search(&mut pos, &limits, &mut |_| {});
+        assert!(
+            case_start.elapsed() < Duration::from_millis(1000),
+            "{fen} ({args}): czas {:?}",
+            case_start.elapsed()
+        );
+        assert!(
+            generate_legal(&pos).contains(r.best),
+            "{fen} ({args}): {:?}",
+            r.best
+        );
+        if limits.nodes == Some(1) {
+            assert_eq!(r.nodes, 1);
+        }
+    }
+    assert!(
+        total_start.elapsed() < Duration::from_millis(3000),
+        "łączny czas {:?}",
+        total_start.elapsed()
+    );
+}
+
+#[test]
 #[ignore = "etap 2+: parametry pojawią się z pierwszą heurystyką przycinania"]
 fn todo_search_params_are_validated() {
     todo!("dzielniki > 0, aspiration_delta > 0; zła wartość odrzucona, nie dzielenie przez zero")
@@ -344,7 +395,7 @@ fn features_all_disabled_still_searches_legally() {
     assert!(!default.fix_improving_after_check);
     assert!(!default.fix_singular_single_legal);
     assert!(!default.fix_corrhist_tb_guard);
-    assert!(!default.fix_first_iteration_abort);
+    assert!(default.fix_first_iteration_abort);
 
     let features = Features {
         aspiration: false,

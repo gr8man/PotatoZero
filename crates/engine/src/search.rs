@@ -101,7 +101,7 @@ impl Default for Features {
             fix_improving_after_check: false,
             fix_singular_single_legal: false,
             fix_corrhist_tb_guard: false,
-            fix_first_iteration_abort: false,
+            fix_first_iteration_abort: true,
             margin_pct: 100,
             tune: crate::tune::Tune::default(),
         }
@@ -192,6 +192,10 @@ pub struct Searcher {
     node_limit: u64,
     /// Przerwanie dozwolone od początku (wynik ma już legalny ruch z korzenia).
     can_abort: bool,
+    /// Maska sprawdzania flagi stopu/twardego limitu (`nodes & check_mask == 0`).
+    check_mask: u64,
+    /// Liczba zmian najlepszego ruchu w korzeniu w bieżącej iteracji.
+    root_changes: u32,
     aborted: bool,
     pub move_overhead: u64,
     /// Ruch wykonany na danym ply (`Move::NULL` dla ruchu zerowego).
@@ -246,6 +250,8 @@ impl Searcher {
             tm: None,
             node_limit: u64::MAX,
             can_abort: false,
+            check_mask: 1023,
+            root_changes: 0,
             aborted: false,
             move_overhead: 10,
             moves: [Move::NONE; MAX_PLY_U + 4],
@@ -390,16 +396,18 @@ impl Searcher {
         report: &mut dyn FnMut(&Info),
     ) -> SearchResult {
         let tm = TimeManager::new(limits, pos.side_to_move(), self.move_overhead);
+        let urgent = tm.urgent();
+        self.check_mask = if urgent { 255 } else { 1023 };
         self.pv.clear_all();
         self.nodes = 0;
         self.node_limit = limits.nodes.unwrap_or(u64::MAX);
         self.can_abort = self.features.fix_first_iteration_abort;
         self.aborted = false;
         self.nmp_min_ply = 0;
+        self.eval_cache.fill(None);
         for row in self.root_effort.iter_mut() {
             row.fill(0);
         }
-        self.eval_cache.fill(None);
         self.tt.new_search();
         pos.reserve_plies(MAX_PLY_U + 4);
         if let Some(net) = &self.net {
@@ -437,8 +445,10 @@ impl Searcher {
         // Zarządzanie czasem: ile iteracji z rzędu najlepszy ruch się nie zmienił.
         let mut stable = 0usize;
         let mut prev_best = Move::NONE;
+        let mut bm_changes = 0.0f64;
         for depth in 1..=max_depth {
             self.seldepth = 0;
+            self.root_changes = 0;
             let score = if self.features.aspiration {
                 self.aspiration(pos, depth, result.score)
             } else {
@@ -479,6 +489,9 @@ impl Searcher {
                 stable = 0;
                 prev_best = result.best;
             }
+            if depth >= 4 {
+                bm_changes = update_bm_changes(bm_changes, self.root_changes, stable);
+            }
             let scale = if depth >= 4 {
                 time_scale(
                     stable,
@@ -486,6 +499,7 @@ impl Searcher {
                     self.nodes,
                     prev_score,
                     score,
+                    bm_changes,
                 )
             } else {
                 1.0
@@ -545,7 +559,7 @@ impl Searcher {
             return false;
         }
         if self.nodes >= self.node_limit
-            || (self.nodes & 1023 == 0
+            || (self.nodes & self.check_mask == 0
                 && (self.stop.load(Ordering::Relaxed)
                     || self.tm.as_ref().is_some_and(TimeManager::hard_expired)))
         {
@@ -653,7 +667,12 @@ impl Searcher {
 
         // IIR: bez ruchu z TT węzeł na dużej głębokości liczymy płycej (kolejna iteracja
         // i tak go odwiedzi, już z ruchem z TT).
-        if self.features.iir && depth >= 4 && tt_move == Move::NONE && excluded == Move::NONE {
+        if self.features.iir
+            && (pv_node || cut_node)
+            && depth >= 6
+            && tt_move == Move::NONE
+            && excluded == Move::NONE
+        {
             depth -= 1;
         }
 
@@ -785,7 +804,7 @@ impl Searcher {
                         m,
                         score_to_tt(v, ply as i32),
                         raw_eval,
-                        depth - 3,
+                        depth - 4,
                         Bound::Lower,
                         tt_pv,
                     );
@@ -851,12 +870,15 @@ impl Searcher {
                 continue;
             }
             // Przycinanie po historii: cichy ruch z bardzo złą historią na małej głębokości
-            // (ciche ruchy idą w kolejności historii, więc dalsze też pomijamy).
+            // (wyłącznie w posortowanym etapie `Stage::Quiet`, nie dla `TtMove`/`Killer` —
+            // tamte nie są ułożone malejąco po historii i mogłyby przedwcześnie uciąć
+            // wszystkie dalsze ciche ruchy z dobrą historią).
             if !root
                 && (!pv_node || !self.features.fix_pv_history_pruning)
                 && !in_check
                 && (excluded == Move::NONE || !self.features.fix_excluded_pruning)
                 && self.features.history_pruning
+                && picker.in_sorted_quiet()
                 && best_score > -TB_WIN_IN_MAX_PLY
                 && quiet
                 && !gives_check
@@ -995,23 +1017,28 @@ impl Searcher {
             } else {
                 let mut s;
                 // Późne ruchy: najpierw płytsze przeszukanie zerowym oknem.
-                if self.features.lmr && depth >= 3 && legal > 1 + pv_node as i32 {
+                if self.features.lmr && depth >= 2 && legal > 1 + pv_node as i32 {
+                    // Redukcja w skali stałoprzecinkowej 1024 = 1 półruch.
                     let mut r = pct(
                         self.lmr[depth.min(63) as usize][(legal as usize).min(63)],
                         self.features.tune.scale_lmr,
                     );
-                    r += !improving as i32;
-                    r += cut_node as i32;
-                    r += tt_capture as i32;
-                    r -= tt_pv as i32;
-                    r -= pos.in_check() as i32;
+                    r += 1024 * (!improving && !in_check) as i32;
+                    r += 1024 * (cut_node as i32);
+                    r += 1024 * (cut_node && !tt_pv) as i32;
+                    r += 1024 * (tt_capture as i32);
+                    r -= 1024 * (tt_pv as i32);
+                    r -= 1024 * (in_check as i32);
+                    r -= 1024 * (pos.in_check() as i32);
                     if quiet {
-                        r -= hist / self.features.tune.lmr_hist_quiet;
+                        r -= hist * 1024 / self.features.tune.lmr_hist_quiet;
                     } else {
                         // Bicia redukowane słabiej, dobre (SEE ≥ 0) jeszcze słabiej.
-                        r -= 1 + picked.good_see as i32 + hist / self.features.tune.lmr_hist_noisy;
+                        r -= 1024 * (1 + picked.good_see as i32)
+                            + hist * 1024 / self.features.tune.lmr_hist_noisy;
                     }
-                    let reduced = (new_depth - r).clamp(1, new_depth);
+                    let r_ply = (r + 512) >> 10;
+                    let reduced = (new_depth - r_ply).clamp(1, new_depth);
                     s = -self.negamax(pos, reduced, -alpha - 1, -alpha, ply + 1, true);
                     if s > alpha && reduced < new_depth {
                         // Wynik zredukowanego przeszukania koryguje głębokość ponownego:
@@ -1041,6 +1068,9 @@ impl Searcher {
             }
 
             if score > best_score {
+                if root && best_move != Move::NONE && m != best_move {
+                    self.root_changes = self.root_changes.saturating_add(1);
+                }
                 best_score = score;
                 if score > alpha {
                     best_move = m;
@@ -1282,7 +1312,14 @@ impl Searcher {
 
 /// Mnożnik miękkiego limitu czasu: dłużej, gdy najlepszy ruch się zmienia, zajmuje mały
 /// udział węzłów albo ocena spada; krócej, gdy wszystko jest stabilne.
-fn time_scale(stable: usize, best_nodes: u64, nodes: u64, prev_score: i32, score: i32) -> f64 {
+fn time_scale(
+    stable: usize,
+    best_nodes: u64,
+    nodes: u64,
+    prev_score: i32,
+    score: i32,
+    bm_changes: f64,
+) -> f64 {
     const STABILITY: [f64; 5] = [2.2, 1.4, 1.1, 0.9, 0.75];
     let stab = STABILITY[stable.min(STABILITY.len() - 1)];
     let frac = best_nodes as f64 / nodes.max(1) as f64;
@@ -1292,7 +1329,23 @@ fn time_scale(stable: usize, best_nodes: u64, nodes: u64, prev_score: i32, score
     } else {
         1.0 + f64::from((prev_score - score).clamp(-50, 100)) / 200.0
     };
-    (stab * node * drop).clamp(0.4, 3.0)
+    (stab * node * drop * bm_scale(bm_changes)).clamp(0.4, 3.0)
+}
+
+/// Mnożnik czasu za zmiany najlepszego ruchu w korzeniu (0..4 -> 1.0..1.48).
+fn bm_scale(bm_changes: f64) -> f64 {
+    1.0 + 0.12 * bm_changes
+}
+
+/// Wygładzone (`decay` 0.75) zmiany najlepszego ruchu w korzeniu, ograniczone do 4;
+/// po dwóch stabilnych iteracjach bez zmian dodatkowo połowa.
+fn update_bm_changes(prev: f64, root_changes: u32, stable: usize) -> f64 {
+    let c = f64::from(root_changes.min(4));
+    let mut bm = (prev * 0.75 + c).min(4.0);
+    if c == 0.0 && stable >= 2 {
+        bm *= 0.5;
+    }
+    bm
 }
 
 /// Redukcja NMP dla `depth >= 3`: zawsze w `[1, depth - 1]`, więc `depth - r >= 1`.
@@ -1300,13 +1353,14 @@ fn nmp_reduction(t: &crate::tune::Tune, depth: i32, static_eval: i32, beta: i32)
     (t.nmp_base + depth / 3 + ((static_eval - beta) / t.nmp_eval_div).min(3)).clamp(1, depth - 1)
 }
 
-/// Tabela LMR: `0,75 + ln(d)·ln(m) / 2,25` (log × log, jak w Stockfishu i Halogenie).
+/// Tabela LMR: `0,75 + ln(d)·ln(m) / 2,25` (log × log, jak w Stockfishu i Halogenie),
+/// w skali stałoprzecinkowej 1024 = 1 półruch (zachowuje część ułamkową).
 fn lmr_table(base: i32, div: i32) -> Box<[[i32; 64]; 64]> {
     let (base, div) = (f64::from(base) / 100.0, f64::from(div.max(1)) / 100.0);
     let mut t = Box::new([[0; 64]; 64]);
     for (d, row) in t.iter_mut().enumerate().skip(1) {
         for (m, r) in row.iter_mut().enumerate().skip(1) {
-            *r = (base + (d as f64).ln() * (m as f64).ln() / div) as i32;
+            *r = ((base + (d as f64).ln() * (m as f64).ln() / div) * 1024.0).round() as i32;
         }
     }
     t
@@ -1610,6 +1664,153 @@ mod tests {
             2,
             "górne ograniczenie depth - 1"
         );
+    }
+
+    #[test]
+    fn update_bm_changes_decays_caps_and_reduces_when_stable() {
+        // Brak zmian i brak historii = 0.
+        assert_eq!(update_bm_changes(0.0, 0, 0), 0.0);
+        assert_eq!(update_bm_changes(0.0, 0, 5), 0.0);
+        // Nowe zmiany dodają się do wygaszonej historii (0.75 * prev + c).
+        assert!((update_bm_changes(2.0, 1, 0) - 2.5).abs() < 1e-12);
+        // Gdy są zmiany w korzeniu, stabilność z poprzednich iteracji nie połowi wyniku.
+        assert!((update_bm_changes(2.0, 1, 2) - 2.5).abs() < 1e-12);
+        assert!((update_bm_changes(2.0, 1, 5) - 2.5).abs() < 1e-12);
+        // Wygaszanie bez nowych zmian: 0.75 * prev.
+        assert!((update_bm_changes(4.0, 0, 0) - 3.0).abs() < 1e-12);
+        // Dwie lub więcej stabilnych iteracji bez zmian dodatkowo połowią wartość.
+        assert!((update_bm_changes(2.0, 0, 1) - 1.5).abs() < 1e-12);
+        assert!((update_bm_changes(2.0, 0, 2) - 0.75).abs() < 1e-12);
+        assert!((update_bm_changes(2.0, 0, 3) - 0.75).abs() < 1e-12);
+        // Sufit: wynik nigdy ponad 4, również przy wielu zmianach w korzeniu.
+        assert_eq!(update_bm_changes(4.0, 4, 0), 4.0);
+        assert_eq!(update_bm_changes(4.0, 1, 0), 4.0);
+        assert_eq!(update_bm_changes(3.0, 2, 0), 4.0);
+        assert_eq!(update_bm_changes(0.0, u32::MAX, 0), 4.0);
+    }
+
+    #[test]
+    fn bm_scale_is_bounded() {
+        assert!((bm_scale(0.0) - 1.0).abs() < 1e-12);
+        assert!((bm_scale(4.0) - 1.48).abs() < 1e-12);
+        let mut bm = 0.0;
+        for changes in [0u32, 1, 2, 3, 4, 10] {
+            bm = update_bm_changes(bm, changes, 0);
+            let scale = bm_scale(bm);
+            assert!((1.0..=1.48).contains(&scale), "bm={bm} scale={scale}");
+        }
+    }
+
+    #[test]
+    fn time_scale_matches_baseline_without_bm_changes_and_respects_bounds() {
+        const STABILITY: [f64; 5] = [2.2, 1.4, 1.1, 0.9, 0.75];
+        for stable in [0usize, 1, 2, 3, 4, 8] {
+            for (best_nodes, nodes) in [(0u64, 0u64), (0, 100), (50, 100), (100, 100)] {
+                for (prev_score, score) in
+                    [(50, 50), (100, 0), (100, -100), (0, 100), (MATE - 3, 0)]
+                {
+                    let stab = STABILITY[stable.min(4)];
+                    let frac = best_nodes as f64 / nodes.max(1) as f64;
+                    let node = (1.5 - frac) * 1.3;
+                    let drop = if is_mate(score) || is_mate(prev_score) {
+                        1.0
+                    } else {
+                        1.0 + f64::from((prev_score - score).clamp(-50, 100)) / 200.0
+                    };
+                    let expected = (stab * node * drop).clamp(0.4, 3.0);
+                    let got = time_scale(stable, best_nodes, nodes, prev_score, score, 0.0);
+                    assert!(
+                        (got - expected).abs() < 1e-12,
+                        "stable={stable} {best_nodes}/{nodes} {prev_score}->{score}: {got} != {expected}"
+                    );
+                    assert!((0.4..=3.0).contains(&got));
+
+                    let with_bm = time_scale(stable, best_nodes, nodes, prev_score, score, 4.0);
+                    assert!((0.4..=3.0).contains(&with_bm));
+                    assert!(with_bm >= got);
+                }
+            }
+        }
+        // Dolne i górne przycięcie zakresu [0.4, 3.0].
+        assert!((time_scale(4, 100, 100, 0, 100, 0.0) - 0.4).abs() < 1e-12);
+        assert!((time_scale(0, 0, 100, 100, 0, 0.0) - 3.0).abs() < 1e-12);
+        assert!((time_scale(0, 0, 100, 0, 0, 4.0) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn first_iteration_abort_respects_feature_flag_deterministically() {
+        let root = Position::startpos();
+        let legal = generate_legal(&root);
+
+        // Domyślnie (fix_first_iteration_abort = true) limit węzłów przerywa w 1. iteracji.
+        let mut pos = root.clone();
+        let mut s_default = searcher_with_hash(1);
+        assert!(s_default.features().fix_first_iteration_abort);
+        let r_abort = s_default.search(&mut pos, &Limits::parse("nodes 1"), &mut |_| {});
+        assert_eq!(r_abort.nodes, 1);
+        assert_eq!(r_abort.depth, 0);
+        assert!(legal.contains(r_abort.best));
+
+        // Przy wyłączonej fladze 1. iteracja musi się zakończyć przed przerwaniem.
+        let mut pos = root;
+        let mut s_no_abort = searcher_with_hash(1);
+        s_no_abort.set_features(Features {
+            fix_first_iteration_abort: false,
+            ..Features::default()
+        });
+        let r_full = s_no_abort.search(&mut pos, &Limits::parse("nodes 1"), &mut |_| {});
+        assert!(r_full.depth >= 1);
+        assert!(r_full.nodes > 1);
+        assert!(legal.contains(r_full.best));
+    }
+
+    #[test]
+    fn root_effort_accumulates_across_iterations_and_resets_per_search() {
+        let mut s = searcher_with_hash(4);
+        let mut pos = Position::startpos();
+        let mut nodes_after_d3 = 0u64;
+        let r4 = s.search(&mut pos, &Limits::depth(4), &mut |info| {
+            if info.depth == 3 {
+                nodes_after_d3 = info.nodes;
+            }
+        });
+        assert_eq!(r4.depth, 4);
+        assert!(nodes_after_d3 > 10);
+
+        let effort_sum: u64 = s.root_effort.iter().flatten().sum();
+        let iter4_nodes = r4.nodes - nodes_after_d3;
+        // Narastające zliczanie obejmuje też iteracje 1..=3, więc suma przekracza
+        // same węzły 4. iteracji i nie przekracza łącznej liczby węzłów wyszukiwania.
+        assert!(
+            effort_sum > iter4_nodes && effort_sum <= r4.nodes,
+            "effort_sum={effort_sum} iter4_nodes={iter4_nodes} total={}",
+            r4.nodes
+        );
+        let best_effort = s.root_effort[r4.best.from().idx()][r4.best.to().idx()];
+        assert!(best_effort > 0 && best_effort <= effort_sum);
+
+        // Kolejne wyszukiwanie musi wyzerować tablicę na starcie.
+        let mut pos = Position::startpos();
+        let r1 = s.search(&mut pos, &Limits::depth(1), &mut |_| {});
+        let effort_after_reset: u64 = s.root_effort.iter().flatten().sum();
+        assert!(
+            effort_after_reset <= r1.nodes,
+            "effort_after_reset={effort_after_reset} r1.nodes={}",
+            r1.nodes
+        );
+    }
+
+    #[test]
+    fn lmr_table_is_fixed_point_scale_1024() {
+        let t = lmr_table(75, 225);
+        // 0,75 półrucha = 768 w skali 1024.
+        assert_eq!(t[1][1], 768);
+        // Większe głębokości dają > 2 półruchów, z zachowaną częścią ułamkową.
+        assert!(t[8][8] > 2048, "t[8][8]={}", t[8][8]);
+        assert_ne!(t[8][8] % 1024, 0, "część ułamkowa musi być zachowana");
+        // Wiersz/kolumna 0 pozostają zerowe.
+        assert!(t[0].iter().all(|&v| v == 0));
+        assert!(t.iter().all(|row| row[0] == 0));
     }
 }
 

@@ -115,7 +115,7 @@ pub const SPECS: &[Spec] = &[
     },
     Spec {
         name: "FixFirstIteration",
-        kind: Kind::Check { default: false },
+        kind: Kind::Check { default: true },
         clears_tt: false,
     },
     // Ablation: comma-separated heuristics to switch off (nmp, rfp, futility, razoring,

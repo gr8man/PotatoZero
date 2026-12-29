@@ -556,6 +556,13 @@ impl MovePicker {
         self.next_picked(pos, hist, buf, skip_quiets).map(|p| p.mv)
     }
 
+    /// `true`, jeśli ostatni wydany ruch pochodził z posortowanego etapu `Stage::Quiet`
+    /// (nie z `TtMove` ani `Killer1`/`Killer2`).
+    #[inline]
+    pub fn in_sorted_quiet(&self) -> bool {
+        self.stage == Stage::Quiet
+    }
+
     /// Następny ruch pseudolegalny wraz z metadanymi (`quiet`, `good_see`).
     pub fn next_picked(
         &mut self,

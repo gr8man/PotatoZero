@@ -717,13 +717,16 @@ mod tests {
             "FixImproving",
             "FixSingular",
             "FixCorrHist",
-            "FixFirstIteration",
         ] {
             assert!(
                 out.contains(&format!("option name {name} type check default false")),
                 "brak opcji {name} w uci: {out}"
             );
         }
+        assert!(
+            out.contains("option name FixFirstIteration type check default true"),
+            "brak opcji FixFirstIteration w uci: {out}"
+        );
         assert!(out.trim_end().ends_with("uciok"));
     }
 
@@ -737,7 +740,7 @@ mod tests {
         assert!(!f.fix_improving_after_check);
         assert!(!f.fix_singular_single_legal);
         assert!(!f.fix_corrhist_tb_guard);
-        assert!(!f.fix_first_iteration_abort);
+        assert!(f.fix_first_iteration_abort);
 
         assert_eq!(
             s.handle("setoption name FixPvHistory value true"),
@@ -1096,5 +1099,42 @@ mod tests {
         assert_eq!(parts.len(), 4, "{line}");
         assert!(parts[0].parse::<u64>().is_ok() && parts[2].parse::<u64>().is_ok());
         assert_eq!((parts[1], parts[3]), ("nodes", "nps"));
+    }
+
+    #[test]
+    fn fix_first_iteration_can_be_disabled_and_tiny_go_returns_legal_move() {
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut s = Session::new(buf.clone());
+        assert!(s.features().fix_first_iteration_abort);
+        assert_eq!(
+            s.handle("setoption name FixFirstIteration value false"),
+            Flow::Continue
+        );
+        assert!(!s.features().fix_first_iteration_abort);
+
+        assert_eq!(s.handle("position startpos"), Flow::Continue);
+        assert_eq!(s.handle("go nodes 1"), Flow::Continue);
+        s.wait();
+        let searcher = s.searcher.as_ref().expect("searcher po wait()");
+        assert!(!searcher.features().fix_first_iteration_abort);
+
+        assert_eq!(s.handle("go movetime 1"), Flow::Continue);
+        s.wait();
+        assert_eq!(s.handle("go wtime 1 btime 1 movestogo 1"), Flow::Continue);
+        s.wait();
+
+        let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        let bestmoves: Vec<_> = out
+            .lines()
+            .filter_map(|l| l.strip_prefix("bestmove "))
+            .collect();
+        assert_eq!(bestmoves.len(), 3, "{out}");
+        for mv in bestmoves {
+            let tok = mv.split_whitespace().next().unwrap();
+            assert!(
+                Position::startpos().parse_uci_move(tok).is_some(),
+                "nielegalny ruch {mv}"
+            );
+        }
     }
 }
