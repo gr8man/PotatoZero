@@ -35,7 +35,7 @@
 <text class="os" x="56" y="80.0" text-anchor="end">85%</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
 <text class="os" x="56" y="38.0" text-anchor="end">86%</text>
-<polyline class="linia" points="111.2,163.4 113.9,163.4 144.9,172.6 150.7,136.9 159.0,50.4 194.9,50.4 399.0,92.4 544.1,111.7 642.4,110.0"/>
+<polyline class="linia" points="111.2,163.4 113.9,163.4 144.9,172.6 150.7,136.9 159.0,50.4 194.9,50.4 399.0,92.4 544.1,111.7 642.4,110.0 662.8,113.0"/>
 <g class="pkt"><circle class="cel" cx="111.2" cy="163.4" r="10"/><circle class="kropka" cx="111.2" cy="163.4" r="4"/><text class="dymek" x="111.2" y="151.4" text-anchor="middle">82.92%</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 82.92%</title></g>
 <g class="pkt"><circle class="cel" cx="113.9" cy="163.4" r="10"/><circle class="kropka" cx="113.9" cy="163.4" r="4"/><text class="dymek" x="113.9" y="151.4" text-anchor="middle">82.92%</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 82.92%</title></g>
 <g class="pkt"><circle class="cel" cx="144.9" cy="172.6" r="10"/><circle class="kropka" cx="144.9" cy="172.6" r="4"/><text class="dymek" x="144.9" y="160.6" text-anchor="middle">82.7%</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 82.7%</title></g>
@@ -45,7 +45,8 @@
 <g class="pkt"><circle class="cel" cx="399.0" cy="92.4" r="10"/><circle class="kropka" cx="399.0" cy="92.4" r="4"/><text class="dymek" x="399.0" y="80.4" text-anchor="middle">84.61%</text><title>ece5542 (2026-12-22, pz018) check.sh: bench with the default net built in; rustfmt the asm macro: 84.61%</title></g>
 <g class="pkt"><circle class="cel" cx="544.1" cy="111.7" r="10"/><circle class="kropka" cx="544.1" cy="111.7" r="4"/><text class="dymek" x="544.1" y="99.7" text-anchor="middle">84.15%</text><title>ebd0847 (2026-12-26, pz022) siec: pz022 domyślna (PZNN v5, H=1024, 60 SB od zera): 84.15%</title></g>
 <g class="pkt"><circle class="cel" cx="642.4" cy="110.0" r="10"/><circle class="kropka" cx="642.4" cy="110.0" r="4"/><text class="dymek" x="642.4" y="98.0" text-anchor="middle">84.19%</text><title>23612a8 (2026-12-28, pz024) siec: pz024 domyślna (douczenie pz022 na wszystkich czystych danych): 84.19%</title></g>
-<text class="wartosc" x="652.4" y="114.0">84.19%</text>
+<g class="pkt"><circle class="cel" cx="662.8" cy="113.0" r="10"/><circle class="kropka" cx="662.8" cy="113.0" r="4"/><text class="dymek" x="662.8" y="101.0" text-anchor="end">84.12%</text><title>a254eac (2026-12-28, pz024) search: FixEvalCache na stałe (stand-pat w TT, sonda MAX_PLY, memo oceny): 84.12%</title></g>
+<text class="wartosc" x="672.8" y="117.0">84.12%</text>
 <text class="tytul" x="64" y="246">Rating on the Lichess puzzle scale</text>
 <line class="siatka" x1="64" x2="688" y1="432.0" y2="432.0"/>
 <text class="os" x="56" y="436.0" text-anchor="end">2725</text>
@@ -55,7 +56,7 @@
 <text class="os" x="56" y="324.0" text-anchor="end">2775</text>
 <line class="siatka" x1="64" x2="688" y1="264.0" y2="264.0"/>
 <text class="os" x="56" y="268.0" text-anchor="end">2800</text>
-<polyline class="linia" points="111.2,380.5 113.9,380.5 144.9,389.4 150.7,353.6 159.0,264.0 194.9,264.0 399.0,308.8 544.1,329.0 642.4,326.7"/>
+<polyline class="linia" points="111.2,380.5 113.9,380.5 144.9,389.4 150.7,353.6 159.0,264.0 194.9,264.0 399.0,308.8 544.1,329.0 642.4,326.7 662.8,329.0"/>
 <g class="pkt"><circle class="cel" cx="111.2" cy="380.5" r="10"/><circle class="kropka" cx="111.2" cy="380.5" r="4"/><text class="dymek" x="111.2" y="368.5" text-anchor="middle">2748</text><title>9ed1b72 (2026-12-16, pz003) Statystyki: dzienny test zadań w GitHub Actions z wykresem: 2748</title></g>
 <g class="pkt"><circle class="cel" cx="113.9" cy="380.5" r="10"/><circle class="kropka" cx="113.9" cy="380.5" r="4"/><text class="dymek" x="113.9" y="368.5" text-anchor="middle">2748</text><title>1d4cf74 (2026-12-17, pz003) Rating workflow: weekly instead of nightly: 2748</title></g>
 <g class="pkt"><circle class="cel" cx="144.9" cy="389.4" r="10"/><circle class="kropka" cx="144.9" cy="389.4" r="4"/><text class="dymek" x="144.9" y="377.4" text-anchor="middle">2744</text><title>22f660b (2026-12-17, pz003) Version 0.2.0: 2744</title></g>
@@ -65,7 +66,8 @@
 <g class="pkt"><circle class="cel" cx="399.0" cy="308.8" r="10"/><circle class="kropka" cx="399.0" cy="308.8" r="4"/><text class="dymek" x="399.0" y="296.8" text-anchor="middle">2780</text><title>ece5542 (2026-12-22, pz018) check.sh: bench with the default net built in; rustfmt the asm macro: 2780</title></g>
 <g class="pkt"><circle class="cel" cx="544.1" cy="329.0" r="10"/><circle class="kropka" cx="544.1" cy="329.0" r="4"/><text class="dymek" x="544.1" y="317.0" text-anchor="middle">2771</text><title>ebd0847 (2026-12-26, pz022) siec: pz022 domyślna (PZNN v5, H=1024, 60 SB od zera): 2771</title></g>
 <g class="pkt"><circle class="cel" cx="642.4" cy="326.7" r="10"/><circle class="kropka" cx="642.4" cy="326.7" r="4"/><text class="dymek" x="642.4" y="314.7" text-anchor="middle">2772</text><title>23612a8 (2026-12-28, pz024) siec: pz024 domyślna (douczenie pz022 na wszystkich czystych danych): 2772</title></g>
-<text class="wartosc" x="652.4" y="330.7">2772</text>
+<g class="pkt"><circle class="cel" cx="662.8" cy="329.0" r="10"/><circle class="kropka" cx="662.8" cy="329.0" r="4"/><text class="dymek" x="662.8" y="317.0" text-anchor="end">2771</text><title>a254eac (2026-12-28, pz024) search: FixEvalCache na stałe (stand-pat w TT, sonda MAX_PLY, memo oceny): 2771</title></g>
+<text class="wartosc" x="672.8" y="333.0">2771</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <line class="siatka" x1="64.0" x2="64.0" y1="432" y2="436"/>
 <text class="os" x="64.0" y="454" text-anchor="start">2026-12-16</text>
@@ -87,5 +89,5 @@
 <line class="siatka" x1="640.0" x2="640.0" y1="202" y2="206"/>
 <line class="siatka" x1="640.0" x2="640.0" y1="432" y2="436"/>
 <text class="os" x="640.0" y="454" text-anchor="middle">2026-12-28</text>
-<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit 23612a8 (pz024): 25,256 solved</text>
+<text class="os" x="64" y="474">30,000 puzzles, 50,000 nodes per move; latest commit a254eac (pz024): 25,236 solved</text>
 </svg>
