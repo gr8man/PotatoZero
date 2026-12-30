@@ -43,28 +43,31 @@
 <text class="os" x="56" y="59.0" text-anchor="end">3575</text>
 <line class="siatka" x1="64" x2="688" y1="34.0" y2="34.0"/>
 <text class="os" x="56" y="38.0" text-anchor="end">3600</text>
-<polyline class="linia" points="66.1,194.4 105.9,168.4 114.9,120.5 153.8,104.6 374.9,71.0 532.1,49.1 638.6,55.0"/>
-<g class="pkt"><circle class="cel" cx="66.1" cy="194.4" r="10"/><circle class="kropka" cx="66.1" cy="194.4" r="4"/><text class="dymek" x="66.1" y="182.4" text-anchor="start">3409</text><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
-<g class="pkt"><circle class="cel" cx="105.9" cy="168.4" r="10"/><circle class="kropka" cx="105.9" cy="168.4" r="4"/><text class="dymek" x="105.9" y="156.4" text-anchor="middle">3440</text><title>5b8170b (2026-12-17, pz004) | Carp 3.0.1 (3526): 3408 ±36, +13 -62 =75; Frozenight 6.0.0 (3362): 3440 ±35, +48 -15 =87; Stash 37.0 (3419): 3445 ±38, +35 -24 =91 | median: 3440</title></g>
-<g class="pkt"><circle class="cel" cx="114.9" cy="120.5" r="10"/><circle class="kropka" cx="114.9" cy="120.5" r="4"/><text class="dymek" x="114.9" y="108.5" text-anchor="middle">3497</text><title>384a7d4 (2026-12-17, pz005) | Carp 3.0.1 (3526): 3468 ±31, +14 -39 =97; Frozenight 6.0.0 (3362): 3501 ±38, +62 -5 =83; Stash 37.0 (3419): 3497 ±30, +46 -13 =91 | median: 3497</title></g>
-<g class="pkt"><circle class="cel" cx="153.8" cy="104.6" r="10"/><circle class="kropka" cx="153.8" cy="104.6" r="4"/><text class="dymek" x="153.8" y="92.6" text-anchor="middle">3516</text><title>acf61cc (2026-12-18, pz005) | Carp 3.0.1 (3526): 3470 ±27, +9 -33 =108; Frozenight 6.0.0 (3362): 3523 ±39, +72 -7 =71; Stash 37.0 (3419): 3516 ±32, +57 -16 =77 | median: 3516</title></g>
-<g class="pkt"><circle class="cel" cx="374.9" cy="71.0" r="10"/><circle class="kropka" cx="374.9" cy="71.0" r="4"/><text class="dymek" x="374.9" y="59.0" text-anchor="middle">3556</text><title>ece5542 (2026-12-22, pz018) | Carp 3.0.1 (3526): 3517 ±29, +19 -23 =108; Frozenight 6.0.0 (3362): 3556 ±40, +78 -2 =70; Stash 37.0 (3419): 3563 ±38, +66 -7 =77 | median: 3556</title></g>
-<g class="pkt"><circle class="cel" cx="532.1" cy="49.1" r="10"/><circle class="kropka" cx="532.1" cy="49.1" r="4"/><text class="dymek" x="532.1" y="37.1" text-anchor="middle">3582</text><title>ebd0847 (2026-12-26, pz022) | Carp 3.0.1 (3526): 3542 ±28, +28 -21 =101; Frozenight 6.0.0 (3362): 3582 ±42, +87 -3 =60; Stash 37.0 (3419): 3583 ±37, +71 -5 =74 | median: 3582</title></g>
-<g class="pkt"><circle class="cel" cx="638.6" cy="55.0" r="10"/><circle class="kropka" cx="638.6" cy="55.0" r="4"/><text class="dymek" x="638.6" y="43.0" text-anchor="middle">3575</text><title>23612a8 (2026-12-28, pz024) | Carp 3.0.1 (3526): 3533 ±26, +28 -25 =97; Frozenight 6.0.0 (3362): 3603 ±42, +92 -2 =56; Stash 37.0 (3419): 3575 ±39, +71 -8 =71 | median: 3575</title></g>
-<text class="wartosc" x="648.6" y="59.0">3575</text>
+<polyline class="linia" points="65.8,194.4 99.9,168.4 107.6,120.5 141.0,104.6 330.5,71.0 465.2,49.1 556.5,55.0 645.1,46.6"/>
+<g class="pkt"><circle class="cel" cx="65.8" cy="194.4" r="10"/><circle class="kropka" cx="65.8" cy="194.4" r="4"/><text class="dymek" x="65.8" y="182.4" text-anchor="start">3409</text><title>1d4cf74 (2026-12-17, pz003) | Carp 3.0.1 (3526): 3370 ±35, +3 -66 =81; Frozenight 6.0.0 (3362): 3409 ±30, +39 -19 =92; Stash 37.0 (3419): 3410 ±36, +30 -34 =86 | median: 3409</title></g>
+<g class="pkt"><circle class="cel" cx="99.9" cy="168.4" r="10"/><circle class="kropka" cx="99.9" cy="168.4" r="4"/><text class="dymek" x="99.9" y="156.4" text-anchor="start">3440</text><title>5b8170b (2026-12-17, pz004) | Carp 3.0.1 (3526): 3408 ±36, +13 -62 =75; Frozenight 6.0.0 (3362): 3440 ±35, +48 -15 =87; Stash 37.0 (3419): 3445 ±38, +35 -24 =91 | median: 3440</title></g>
+<g class="pkt"><circle class="cel" cx="107.6" cy="120.5" r="10"/><circle class="kropka" cx="107.6" cy="120.5" r="4"/><text class="dymek" x="107.6" y="108.5" text-anchor="middle">3497</text><title>384a7d4 (2026-12-17, pz005) | Carp 3.0.1 (3526): 3468 ±31, +14 -39 =97; Frozenight 6.0.0 (3362): 3501 ±38, +62 -5 =83; Stash 37.0 (3419): 3497 ±30, +46 -13 =91 | median: 3497</title></g>
+<g class="pkt"><circle class="cel" cx="141.0" cy="104.6" r="10"/><circle class="kropka" cx="141.0" cy="104.6" r="4"/><text class="dymek" x="141.0" y="92.6" text-anchor="middle">3516</text><title>acf61cc (2026-12-18, pz005) | Carp 3.0.1 (3526): 3470 ±27, +9 -33 =108; Frozenight 6.0.0 (3362): 3523 ±39, +72 -7 =71; Stash 37.0 (3419): 3516 ±32, +57 -16 =77 | median: 3516</title></g>
+<g class="pkt"><circle class="cel" cx="330.5" cy="71.0" r="10"/><circle class="kropka" cx="330.5" cy="71.0" r="4"/><text class="dymek" x="330.5" y="59.0" text-anchor="middle">3556</text><title>ece5542 (2026-12-22, pz018) | Carp 3.0.1 (3526): 3517 ±29, +19 -23 =108; Frozenight 6.0.0 (3362): 3556 ±40, +78 -2 =70; Stash 37.0 (3419): 3563 ±38, +66 -7 =77 | median: 3556</title></g>
+<g class="pkt"><circle class="cel" cx="465.2" cy="49.1" r="10"/><circle class="kropka" cx="465.2" cy="49.1" r="4"/><text class="dymek" x="465.2" y="37.1" text-anchor="middle">3582</text><title>ebd0847 (2026-12-26, pz022) | Carp 3.0.1 (3526): 3542 ±28, +28 -21 =101; Frozenight 6.0.0 (3362): 3582 ±42, +87 -3 =60; Stash 37.0 (3419): 3583 ±37, +71 -5 =74 | median: 3582</title></g>
+<g class="pkt"><circle class="cel" cx="556.5" cy="55.0" r="10"/><circle class="kropka" cx="556.5" cy="55.0" r="4"/><text class="dymek" x="556.5" y="43.0" text-anchor="middle">3575</text><title>23612a8 (2026-12-28, pz024) | Carp 3.0.1 (3526): 3533 ±26, +28 -25 =97; Frozenight 6.0.0 (3362): 3603 ±42, +92 -2 =56; Stash 37.0 (3419): 3575 ±39, +71 -8 =71 | median: 3575</title></g>
+<g class="pkt"><circle class="cel" cx="645.1" cy="46.6" r="10"/><circle class="kropka" cx="645.1" cy="46.6" r="4"/><text class="dymek" x="645.1" y="34.6" text-anchor="middle">3585</text><title>bbe557c (2026-12-30, pz024) | Carp 3.0.1 (3526): 3552 ±29, +29 -18 =103; Frozenight 6.0.0 (3362): 3585 ±38, +86 -1 =63; Stash 37.0 (3419): 3622 ±51, +86 -7 =57 | median: 3585</title></g>
+<text class="wartosc" x="655.1" y="50.6">3585</text>
 <line class="siatka" x1="64.0" x2="64.0" y1="202" y2="206"/>
 <text class="os" x="64.0" y="224" text-anchor="start">2026-12-17</text>
-<line class="siatka" x1="168.0" x2="168.0" y1="202" y2="206"/>
-<text class="os" x="168.0" y="224" text-anchor="middle">2026-12-19</text>
-<line class="siatka" x1="272.0" x2="272.0" y1="202" y2="206"/>
-<text class="os" x="272.0" y="224" text-anchor="middle">2026-12-21</text>
-<line class="siatka" x1="376.0" x2="376.0" y1="202" y2="206"/>
-<text class="os" x="376.0" y="224" text-anchor="middle">2026-12-23</text>
-<line class="siatka" x1="480.0" x2="480.0" y1="202" y2="206"/>
-<text class="os" x="480.0" y="224" text-anchor="middle">2026-12-25</text>
-<line class="siatka" x1="584.0" x2="584.0" y1="202" y2="206"/>
-<text class="os" x="584.0" y="224" text-anchor="middle">2026-12-27</text>
+<line class="siatka" x1="153.1" x2="153.1" y1="202" y2="206"/>
+<text class="os" x="153.1" y="224" text-anchor="middle">2026-12-19</text>
+<line class="siatka" x1="242.3" x2="242.3" y1="202" y2="206"/>
+<text class="os" x="242.3" y="224" text-anchor="middle">2026-12-21</text>
+<line class="siatka" x1="331.4" x2="331.4" y1="202" y2="206"/>
+<text class="os" x="331.4" y="224" text-anchor="middle">2026-12-23</text>
+<line class="siatka" x1="420.6" x2="420.6" y1="202" y2="206"/>
+<text class="os" x="420.6" y="224" text-anchor="middle">2026-12-25</text>
+<line class="siatka" x1="509.7" x2="509.7" y1="202" y2="206"/>
+<text class="os" x="509.7" y="224" text-anchor="middle">2026-12-27</text>
+<line class="siatka" x1="598.9" x2="598.9" y1="202" y2="206"/>
+<text class="os" x="598.9" y="224" text-anchor="middle">2026-12-29</text>
 <line class="siatka" x1="688.0" x2="688.0" y1="202" y2="206"/>
-<text class="os" x="688.0" y="224" text-anchor="end">2026-12-29</text>
-<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit 23612a8 (pz024)</text>
+<text class="os" x="688.0" y="224" text-anchor="end">2026-12-31</text>
+<text class="os" x="64" y="244">Median of per-anchor estimates, 450 games at 60+0.6; latest commit bbe557c (pz024)</text>
 </svg>
