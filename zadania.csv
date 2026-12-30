@@ -9,3 +9,4 @@ data,commit,siec,zadan,rozwiazane,procent,ranking,limit,opis
 2026-12-26 00:02,ebd0847,pz022,30000,25246,84.15,2771,50000 węzłów na ruch,"siec: pz022 domyślna (PZNN v5, H=1024, 60 SB od zera)"
 2026-12-28 01:12,23612a8,pz024,30000,25256,84.19,2772,50000 węzłów na ruch,siec: pz024 domyślna (douczenie pz022 na wszystkich czystych danych)
 2026-12-28 11:25,a254eac,pz024,30000,25236,84.12,2771,50000 węzłów na ruch,"search: FixEvalCache na stałe (stand-pat w TT, sonda MAX_PLY, memo oceny)"
+2026-12-30 00:55,bbe557c,pz024,30000,25277,84.26,2773,50000 węzłów na ruch,Version 0.2.1
